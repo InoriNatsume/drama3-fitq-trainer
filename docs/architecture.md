@@ -1,6 +1,6 @@
 # 아키텍처 개요
 
-Drama 3의 앞부분(Audio Codec + Backbone 0~31층)을 사전 캐시로 고정하고, 뒷부분(Backbone 32~39층 + Audio Tower 13층)에 어댑터를 공동 학습한다. [개발 방향](direction.md)에 따라 **4개 계층과 4개 확장 슬롯**으로 구성한다.
+Drama 3 Backbone 40층 중 앞 0~31층과 Audio Codec 출력을 사전 캐시로 고정하고, 뒤 32~39층과 Audio Tower(13층)에 어댑터를 공동 학습한다. [개발 방향](direction.md)에 따라 4개 계층과 4개 확장 슬롯으로 구성한다.
 
 ```mermaid
 flowchart LR

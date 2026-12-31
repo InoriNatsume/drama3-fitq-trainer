@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
-from .config import Dataset
+from drama_trainer.config import Dataset
 
 
 class InputError(ValueError):

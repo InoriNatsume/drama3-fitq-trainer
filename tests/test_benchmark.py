@@ -5,21 +5,27 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
 import torch
 from test_backbone import toy_suffix
 
+from drama_trainer.backends.drama3 import Drama3Backend, to_legacy_config
+from drama_trainer.backends.drama3.kernels.fitq_weights import _route_slots
+from drama_trainer.backends.drama3.model.joint import JointModel
 from drama_trainer.cli import _parser
-from drama_trainer.config import ConfigError
-from drama_trainer.experiments import benchmark, select_batch
-from drama_trainer.fitq_weights import _route_slots
-from drama_trainer.joint import JointModel
-from drama_trainer.profiling import UpdateProfile, routing_stats
-from drama_trainer.training import (
+from drama_trainer.config import AppConfig, ConfigError
+from drama_trainer.core.benchmark import (
+    Profiler,
+    benchmark_run,
+    routing_stats,
+    select_batch,
+)
+from drama_trainer.core.contracts import CachedDataset
+from drama_trainer.core.loop import (
     Settings,
     batch_layout,
     epoch_order,
     order_for,
-    prepare_model,
 )
 
 
@@ -103,11 +109,11 @@ class BenchmarkTests(unittest.TestCase):
     def test_joint_compilation_excludes_custom_kernels(self):
         model = JointModel(toy_suffix()[0], MockTower())
         keys = list(model.state_dict())
-        settings = Settings.read(
-            {"compile_model": True, "gradient_checkpointing": False}, 1
+        config = AppConfig(
+            kernel={"compile_model": True}, training={"gradient_checkpointing": False}
         )
         with patch("torch.compile", side_effect=lambda fn, **options: fn) as compile_fn:
-            self.assertIs(prepare_model(model, settings), model)
+            self.assertIs(Drama3Backend().prepare_model(model, config), model)
         compiled = [call.args[0].__name__ for call in compile_fn.call_args_list]
         self.assertCountEqual(compiled, ["forward", "_full_attention"])
         self.assertFalse(model.tower.checkpointing)
@@ -115,25 +121,31 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(list(model.state_dict()), keys)
 
     def test_benchmark_uses_training_flags_and_reports_memory(self):
-        run = Mock(split_layer=40, limit=320)
-        run.config.sections = {
-            "training": {
+        config = AppConfig(
+            training={
                 "micro_batch_size": 2,
                 "length_bucketing": True,
-                "compile_model": True,
                 "gradient_checkpointing": False,
-            }
-        }
+            },
+            kernel={"compile_model": True},
+        )
+        backend = Drama3Backend()
+        run = Mock(split_layer=40, limit=320, config=to_legacy_config(config))
         run.model.return_value = MockTower()
         paths = [Path(f"{n}.pt") for n in [45, 46, 315, 315]]
         with (
-            patch("drama_trainer.experiments.cached_rows", return_value=(paths, "id")),
+            patch.object(
+                backend, "cached_dataset", return_value=CachedDataset("id", paths)
+            ),
             patch(
-                "drama_trainer.experiments.read",
+                "drama_trainer.backends.drama3.say_a.runtime.Run.open", return_value=run
+            ),
+            patch(
+                "drama_trainer.core.benchmark.read",
                 side_effect=lambda path: {"frames": range(int(path.stem))},
             ),
             patch(
-                "drama_trainer.experiments.update",
+                "drama_trainer.core.benchmark.update",
                 return_value={
                     "micro_batch": 2,
                     "padding_rows": 1,
@@ -147,7 +159,7 @@ class BenchmarkTests(unittest.TestCase):
             cuda.mem_get_info.return_value = (10, 30)
             cuda.memory_allocated.return_value = 12
             cuda.max_memory_allocated.return_value = 17
-            report = benchmark(run, 1, None, None, False, mixed=True)
+            report = benchmark_run(backend, config, steps=1, mixed=True)
         compile_fn.assert_called_once()
         self.assertFalse(run.model.return_value.checkpointing)
         self.assertFalse(update.call_args.kwargs["verify"])
@@ -171,6 +183,7 @@ class BenchmarkTests(unittest.TestCase):
         _, width = _route_slots(ids, 5)
         self.assertEqual(report["slots_per_projection"], 5 * width)
 
+    @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     def test_profile_preserves_gradients_and_counts_forward_only(self):
         torch.manual_seed(42)
@@ -185,7 +198,7 @@ class BenchmarkTests(unittest.TestCase):
             return [p.grad.detach().clone() for p in model.parameters()]
 
         expected = gradients(None)
-        profile = UpdateProfile()
+        profile = Profiler()
         profile.start_chunk([6, 4])
         actual = gradients(profile)
         torch.cuda.synchronize()

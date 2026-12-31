@@ -1,0 +1,33 @@
+{
+  "wave0": [
+    "pyproject.toml",
+    "src/drama_trainer/config.py",
+    "src/drama_trainer/config/**",
+    "src/drama_trainer/core/__init__.py",
+    "src/drama_trainer/core/contracts.py",
+    "src/drama_trainer/core/registry.py",
+    "scripts/guards/**"
+  ],
+  "w1": [
+    "src/drama_trainer/core/__init__.py",
+    "src/drama_trainer/core/pipeline.py",
+    "src/drama_trainer/core/loop.py",
+    "src/drama_trainer/core/adapters.py",
+    "src/drama_trainer/core/optimizers.py",
+    "src/drama_trainer/core/hooks.py",
+    "src/drama_trainer/core/benchmark.py"
+  ],
+  "w2": [
+    "src/drama_trainer/backends/__init__.py",
+    "src/drama_trainer/backends/drama3/**"
+  ],
+  "w3": [
+    "src/drama_trainer/cli.py",
+    "presets/**",
+    "train.example.toml",
+    "scripts/run_colab.sh"
+  ],
+  "w4": [
+    "tests/**"
+  ]
+}

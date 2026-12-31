@@ -1,0 +1,36 @@
+[
+  {
+    "legacy_path": "src/drama_trainer/fitq_matmul.cu",
+    "target_path": "src/drama_trainer/backends/drama3/kernels/fitq_matmul.cu",
+    "sha256": "07C752B9460AF4F7139323A96343565321AB5C18F263465DC21DFA76E25DF49F"
+  },
+  {
+    "legacy_path": "src/drama_trainer/triton_delta.py",
+    "target_path": "src/drama_trainer/backends/drama3/kernels/triton_delta.py",
+    "sha256": "81D82C54A497B93431E30E8DAA58E67DE3198B31FC2FBFBC4E1906969052580E"
+  },
+  {
+    "path": "native/backbone-overlay.patch",
+    "sha256": "6C46F671EFFAEC9A370E63F5A5070565EDFA5F45A63D17A189E9DF07436C776F"
+  },
+  {
+    "path": "native/prefix.patch",
+    "sha256": "727C580F169C36F0315C553F3C3ABF6B18F5FD92231B6C59D22C4A89AA7931F9"
+  },
+  {
+    "path": "native/say-a-core.patch",
+    "sha256": "E86F15D377F616AB5930D1FFD96CE955DEF0085BD2E2DA5FB8D23151C30B1A35"
+  },
+  {
+    "path": "native/training.patch",
+    "sha256": "7A6CBB5F7BDB0147828DEE38B5CCAA6A797FBA82111C32EFE0DB9E0D0C74F91B"
+  },
+  {
+    "path": "native/trainer_bridge.cpp",
+    "sha256": "73509CAB62891C0012E7AB963A503D98BC4BA16D45B64DA2284C0D5B513C3FA6"
+  },
+  {
+    "path": "native/build_core.sh",
+    "sha256": "A6284A9A20FEB52E8A5F86561A681542B84E00B2CA69A60B94AD23A76AD4A30D"
+  }
+]

@@ -8,7 +8,7 @@ import subprocess
 from importlib import import_module
 from pathlib import Path
 
-from .config import Config
+from drama_trainer.config import Config
 
 
 def _gpu() -> dict[str, object]:

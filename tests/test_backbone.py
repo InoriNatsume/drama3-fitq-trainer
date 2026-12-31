@@ -4,11 +4,12 @@ import os
 import unittest
 from unittest.mock import patch
 
+import pytest
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from drama_trainer.backbone import (
+from drama_trainer.backends.drama3.model.backbone import (
     BackboneSuffix,
     TextShape,
     _causal_attention,
@@ -17,7 +18,7 @@ from drama_trainer.backbone import (
     _route,
     delta_weights,
 )
-from drama_trainer.tower import LoRA
+from drama_trainer.backends.drama3.model.tower import LoRA
 
 
 def recurrent_reference(q, k, v, g, beta):
@@ -134,31 +135,46 @@ class BackboneTest(unittest.TestCase):
         torch.testing.assert_close(weights.sum(-1), torch.ones(1))
 
     def test_route_stable_ids_weights_and_gradients(self):
-        for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
-            for dtype in (torch.float32, torch.bfloat16):
-                logits = torch.randn(19, 256, device=device, dtype=dtype)
-                logits[:5].round_()
-                logits[0].zero_()
-                logits[1, ::3] = 1000
-                logits[2, 0] = 1000  # underflow ties among the other probabilities
-                logits[3, :10] = 4
-                logits.requires_grad_()
-                for count in (1, 8, 256):
-                    probs = logits.float().softmax(-1)
-                    ref = probs.argsort(dim=-1, descending=True, stable=True)[:, :count]
-                    want = probs.gather(-1, ref)
-                    want = (want / want.sum(-1, keepdim=True)).to(dtype).float()
-                    ids, actual = _route(logits, count)
-                    self.assertTrue(ids.is_contiguous())
-                    torch.testing.assert_close(ids, ref)
-                    torch.testing.assert_close(actual, want)
-                    grad = torch.randn_like(want)
-                    torch.testing.assert_close(
-                        torch.autograd.grad(actual, logits, grad)[0],
-                        torch.autograd.grad(want, logits, grad)[0],
-                    )
+        self._check_route_stable_ids_weights_and_gradients("cpu")
+
+    @pytest.mark.cuda
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_route_stable_ids_weights_and_gradients_cuda(self):
+        self._check_route_stable_ids_weights_and_gradients("cuda")
+
+    def _check_route_stable_ids_weights_and_gradients(self, device):
+        for dtype in (torch.float32, torch.bfloat16):
+            logits = torch.randn(19, 256, device=device, dtype=dtype)
+            logits[:5].round_()
+            logits[0].zero_()
+            logits[1, ::3] = 1000
+            logits[2, 0] = 1000  # underflow ties among the other probabilities
+            logits[3, :10] = 4
+            logits.requires_grad_()
+            for count in (1, 8, 256):
+                probs = logits.float().softmax(-1)
+                ref = probs.argsort(dim=-1, descending=True, stable=True)[:, :count]
+                want = probs.gather(-1, ref)
+                want = (want / want.sum(-1, keepdim=True)).to(dtype).float()
+                ids, actual = _route(logits, count)
+                self.assertTrue(ids.is_contiguous())
+                torch.testing.assert_close(ids, ref)
+                torch.testing.assert_close(actual, want)
+                grad = torch.randn_like(want)
+                torch.testing.assert_close(
+                    torch.autograd.grad(actual, logits, grad)[0],
+                    torch.autograd.grad(want, logits, grad)[0],
+                )
 
     def test_rope_cache(self):
+        self._check_rope_cache("cpu")
+
+    @pytest.mark.cuda
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_rope_cache_cuda(self):
+        self._check_rope_cache("cuda")
+
+    def _check_rope_cache(self, target_device):
         model, _, _ = toy_suffix()
         keys = set(model.state_dict())
         with torch.inference_mode():
@@ -170,7 +186,7 @@ class BackboneTest(unittest.TestCase):
             self.assertFalse(y.is_inference())
         previous = first
         cases = [("cpu", 15, torch.float32), ("cpu", 7, torch.bfloat16)]
-        if torch.cuda.is_available():
+        if target_device == "cuda":
             cases.append(("cuda", 7, torch.bfloat16))
         for device, length, dtype in cases:
             x = torch.empty(1, length, 8, device=device, dtype=dtype)
@@ -188,29 +204,36 @@ class BackboneTest(unittest.TestCase):
         self.assertEqual(keys, set(model.state_dict()))
 
     def test_causal_gqa_and_legacy_fallback(self):
+        self._check_causal_gqa_and_legacy_fallback("cpu")
+
+    @pytest.mark.cuda
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_causal_gqa_and_legacy_fallback_cuda(self):
+        self._check_causal_gqa_and_legacy_fallback("cuda")
+
+    def _check_causal_gqa_and_legacy_fallback(self, device):
         sdpa = F.scaled_dot_product_attention
 
         def legacy(q, k, v, *, is_causal):
             return sdpa(q, k, v, is_causal=is_causal)
 
-        for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
-            q, k, v = inputs = [
-                torch.randn(2, h, 13, 32, device=device, requires_grad=True)
-                for h in (16, 2, 2)
-            ]
-            ref = sdpa(
-                q, k.repeat_interleave(8, 1), v.repeat_interleave(8, 1), is_causal=True
-            )
-            grad = torch.randn_like(ref)
-            expected = torch.autograd.grad(ref, inputs, grad)
-            for fn in (sdpa, legacy):
-                with patch.object(F, "scaled_dot_product_attention", fn):
-                    actual = _causal_attention(q, k, v)
-                torch.testing.assert_close(actual, ref, atol=2e-5, rtol=2e-5)
-                for a, b in zip(
-                    torch.autograd.grad(actual, inputs, grad), expected, strict=True
-                ):
-                    torch.testing.assert_close(a, b, atol=2e-5, rtol=2e-5)
+        q, k, v = inputs = [
+            torch.randn(2, h, 13, 32, device=device, requires_grad=True)
+            for h in (16, 2, 2)
+        ]
+        ref = sdpa(
+            q, k.repeat_interleave(8, 1), v.repeat_interleave(8, 1), is_causal=True
+        )
+        grad = torch.randn_like(ref)
+        expected = torch.autograd.grad(ref, inputs, grad)
+        for fn in (sdpa, legacy):
+            with patch.object(F, "scaled_dot_product_attention", fn):
+                actual = _causal_attention(q, k, v)
+            torch.testing.assert_close(actual, ref, atol=2e-5, rtol=2e-5)
+            for a, b in zip(
+                torch.autograd.grad(actual, inputs, grad), expected, strict=True
+            ):
+                torch.testing.assert_close(a, b, atol=2e-5, rtol=2e-5)
 
     def test_grouped_delta_fallback(self):
         q, k = torch.randn(2, 2, 3, 35, 8).unbind()
@@ -262,8 +285,19 @@ class BackboneTest(unittest.TestCase):
             torch.autograd.grad(dense.sum(), h)[0],
         )
 
+    @pytest.mark.cuda
+    @unittest.skipIf(os.environ.get("TRITON_INTERPRET") == "1", "interpreter enabled")
     def test_triton_delta(self):
-        from drama_trainer import triton_delta as td
+        self._check_triton_delta()
+
+    @unittest.skipUnless(
+        os.environ.get("TRITON_INTERPRET") == "1", "interpreter disabled"
+    )
+    def test_triton_delta_cpu_interpreter(self):
+        self._check_triton_delta()
+
+    def _check_triton_delta(self):
+        from drama_trainer.backends.drama3.kernels import triton_delta as td
 
         interpret = os.environ.get("TRITON_INTERPRET") == "1"
         if td.triton is None or not (interpret or torch.cuda.is_available()):
@@ -300,7 +334,7 @@ class BackboneTest(unittest.TestCase):
                 else:
                     self.assertTrue(td.supported(*inputs))
                     with patch(
-                        "drama_trainer.backbone._gated_delta",
+                        "drama_trainer.backends.drama3.model.backbone._gated_delta",
                         side_effect=AssertionError,
                     ):
                         actual = _linear_delta(*inputs)

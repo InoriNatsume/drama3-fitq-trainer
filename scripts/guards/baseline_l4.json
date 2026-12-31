@@ -1,0 +1,17 @@
+{
+  "pytest": {"min_passed": 83, "min_subtests_passed": 28, "max_failed": 0},
+  "verify": {
+    "semantic": {"max_l2": 0.05, "max_kl": 0.05, "l2": 0.01255, "kl": 0.00202},
+    "codebook": {"max_l2": 0.025, "max_kl": 0.02, "l2": 0.00437, "kl": 0.00084},
+    "reload_equal": true
+  },
+  "packed64": {
+    "longest": {"ms": 1499.6, "vram_gib": 17.47},
+    "mean": {"ms": 522.6, "vram_gib": 13.82}
+  },
+  "inference": {
+    "max_lora_overhead_pct": 2.09,
+    "sample_overhead_pct": 2.09,
+    "serve_overhead_pct": 1.84
+  }
+}

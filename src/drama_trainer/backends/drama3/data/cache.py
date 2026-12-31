@@ -2,70 +2,20 @@
 
 import json
 import struct
-import subprocess
 import sys
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from pathlib import Path
 
 import torch
 from torch import Tensor
 from torch.nn.utils.rnn import pad_sequence
 
+from drama_trainer.config import Failure
+
+from ..model.tower import Shape
+from ..say_a.bridge import Stream, bridge, packet
+from ..say_a.runtime import Run, atomic, digest, signature, write_json
 from .dataset import validate
-from .runtime import Failure, Run, atomic, digest, signature, write_json
-from .tower import Shape
-
-
-class Stream:
-    def __init__(self, proc):
-        self.proc = proc
-
-    def send(self, *chunks: bytes):
-        for data in chunks:
-            self.proc.stdin.write(data)
-        self.proc.stdin.flush()
-
-    def read(self, n: int) -> bytearray:
-        data = self.proc.stdout.read(n)
-        if len(data) != n:
-            raise Failure(5, "Say-A가 응답을 완료하지 못했습니다.")
-        return bytearray(data)
-
-    def tensor(self, dtype, *shape: int) -> Tensor:
-        count = 1
-        for size in shape:
-            count *= size
-        return torch.frombuffer(self.read(count * dtype.itemsize), dtype=dtype).reshape(
-            shape
-        )
-
-
-def packet(content: bytes) -> bytes:
-    return struct.pack("<I", len(content)) + content
-
-
-@contextmanager
-def bridge(run: Run, mode: str, *args: str):
-    command = [
-        str(run.bridge),
-        mode,
-        str(run.config.model_dir),
-        str(run.limit),
-        str(run.speaker),
-        *args,
-    ]
-    with subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
-    ) as proc:
-        try:
-            yield Stream(proc)
-            assert proc.stdin is not None
-            proc.stdin.close()
-            if proc.wait():
-                raise Failure(5, "Say-A 실행이 실패했습니다.")
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
 
 
 def build_rows(run: Run, limit: int | None = None):
@@ -275,7 +225,9 @@ def cache(
                     save_record(encoded, {"prompt": p, "frames": frames})
                     if i % 25 == 0 or i == len(todo):
                         print(f"codec {i}/{len(todo)}", file=sys.stderr, flush=True)
-                except (Failure, BrokenPipeError) as exc:
+                except Failure as exc:
+                    if exc.component == "say_a.bridge":
+                        raise
                     raise Failure(
                         4, f"CSV {line}행 인코딩 실패. 대본과 최대 길이를 확인하세요."
                     ) from exc
@@ -292,7 +244,9 @@ def cache(
                 check_frames(run.shape, frames, p, run.limit)
                 try:
                     record = extract(run, stream, p, frames, key == first)
-                except (Failure, BrokenPipeError) as exc:
+                except Failure as exc:
+                    if exc.component == "say_a.bridge":
+                        raise
                     raise Failure(
                         getattr(exc, "code", 5), f"CSV {todo[key][0]}행 상태 추출 실패"
                     ) from exc

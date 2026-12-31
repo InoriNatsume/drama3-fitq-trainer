@@ -1,5 +1,16 @@
 # 경로 기준은 CLI 실행 시 작업 디렉터리.
-schema_version = 1
+schema_version = 2
+# extends = "presets/l4-joint-packed64.toml"
+hooks = []
+
+[pipeline]
+doctor = true
+validate = true
+cache = true
+verify = false
+train = true
+sample = false
+export = true
 
 [model]
 repo_id = "applepines/drama3-fitq2-4.00bpw"
@@ -30,28 +41,39 @@ semantic_max_kl = 0.05
 codebook_max_l2 = 0.025
 codebook_max_kl = 0.02
 
-[lora]
+[kernel]
+expert_mode = "packed64"
+compile_model = false
+
+[adapter]
+type = "lora"
 target = "joint"
 backbone_suffix_layers = 8
 groups = ["backbone_attn", "backbone_shared_mlp", "tower_attn", "tower_mlp"]
 rank = 16
-alpha = 32
+alpha = 32.0
 dropout = 0.05
+precision = "fp32"
+
+[optimizer]
+type = "adamw"
+learning_rate = 4e-5
+weight_decay = 0.01
+fused = true
+scheduler = "cosine"
+warmup_steps = 50
+min_lr_ratio = 0.0
+max_grad_norm = 1.0
 
 [training]
 output_dir = "./runs/joint-8"
-epochs = 3
-micro_batch_size = 1
+epochs = 2
+micro_batch_size = 8
 # L4 공동 학습에서 사용한 분할 기준. 0이면 길이에 따른 추가 분할을 끈다.
 max_padded_tokens = 1536
 gradient_accumulation = 1
-optimizer = "adamw"
-learning_rate = 4e-5
-weight_decay = 0.01
-scheduler = "cosine"
-warmup_steps = 50
-max_grad_norm = 1.0
-gradient_checkpointing = true
+gradient_checkpointing = false
+length_bucketing = true
 seed = 42
 
 [logging]
@@ -71,6 +93,14 @@ prompts = ["今日はいい天気ですね。", "오늘은 날씨가 좋네요."
 seed = 42
 temperature = 0.8
 top_p = 0.8
+
+[gradient_capture]
+enabled = false
+dir = "./gradients"
+windows = []
+stage = "after_accumulation_before_clip"
+dtype = "fp32"
+upload = false
 
 [huggingface]
 token_env = "HF_TOKEN"

@@ -11,17 +11,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
-from safetensors.torch import save_file
 
-from .config import Config, ConfigError
-from .tower import AudioTower, LoRA, Shape
+from drama_trainer.config import Config, ConfigError, Failure
 
-
-class Failure(Exception):
-    def __init__(self, code: int, reason: str):
-        super().__init__(reason)
-        self.code = code
+from ..model.tower import AudioTower, LoRA, Shape
 
 
 def digest(path: Path) -> str:
@@ -185,6 +178,8 @@ class Run:
         return LoRA(rank, alpha, drop, tuple(groups))
 
     def tower(self, device: str) -> AudioTower:
+        from safetensors import safe_open
+
         tuning = self.tuning()
         groups = defaultdict(list)
         weights = {}
@@ -221,8 +216,8 @@ class Run:
     def model(self, device: str) -> torch.nn.Module:
         if self.split_layer == 40:
             return self.tower(device)
-        from .backbone import BackboneSuffix
-        from .joint import JointModel
+        from ..model.backbone import BackboneSuffix
+        from ..model.joint import JointModel
 
         tower = self.tower(device)
         backbone = BackboneSuffix.from_run(self, device, self.split_layer)
@@ -249,6 +244,8 @@ class Run:
         return metadata
 
     def save_adapter(self, tower: torch.nn.Module, path: Path) -> None:
+        from safetensors.torch import save_file
+
         state = {k: v.detach().cpu().contiguous() for k, v in tower.named_parameters()}
         self._check_adapter(state)
         with atomic(path) as tmp:
@@ -277,6 +274,8 @@ class Run:
                 raise Failure(5, "유효한 FP32 LoRA 파라미터가 필요합니다.")
 
     def adapter_state(self, path: Path) -> dict[str, torch.Tensor]:
+        from safetensors import safe_open
+
         with safe_open(str(path), framework="pt", device="cpu") as f:
             if f.metadata() != self.adapter_metadata():
                 raise Failure(5, "어댑터와 원본 모델 또는 LoRA 설정이 다릅니다.")

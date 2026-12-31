@@ -10,10 +10,10 @@ from tempfile import TemporaryDirectory, mkdtemp
 from typing import TextIO
 
 import torch
-from safetensors.torch import save_file
 
-from .cache import bridge, packet
-from .config import ConfigError
+from drama_trainer.config import ConfigError
+
+from .bridge import bridge, packet
 from .runtime import Failure, Run, atomic, numeric, positive
 
 
@@ -24,7 +24,7 @@ def backbone_overlay(run: Run, adapter: Path) -> dict[str, torch.Tensor]:
 def _backbone_factors(
     run: Run, state: dict[str, torch.Tensor]
 ) -> dict[str, torch.Tensor]:
-    from .backbone import delta_weights
+    from ..model.backbone import delta_weights
 
     tuning = run.tuning()
     pairs = delta_weights(state, tuning)
@@ -76,6 +76,8 @@ def _tower_weights(run: Run, state: dict[str, torch.Tensor]) -> dict[str, torch.
 
 @torch.no_grad()
 def overlay(run: Run, adapter: Path, path: Path) -> int:
+    from safetensors.torch import save_file
+
     state = run.adapter_state(adapter)
     factors = _backbone_factors(run, state) if run.split_layer == 32 else {}
     weights = _tower_weights(run, state)

@@ -10,9 +10,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from drama_trainer.backends.drama3 import to_legacy_config
+from drama_trainer.backends.drama3.say_a.doctor import diagnose
 from drama_trainer.cli import main
-from drama_trainer.config import load_config
-from drama_trainer.doctor import diagnose
+from drama_trainer.config import load_app_config, load_config
 
 
 class PreflightTests(unittest.TestCase):
@@ -74,7 +75,7 @@ class PreflightTests(unittest.TestCase):
 
     def test_example_config_and_override(self) -> None:
         example = Path(__file__).resolve().parents[1] / "train.example.toml"
-        config = load_config(example, audio_dir="other")
+        config = to_legacy_config(load_app_config(example, audio_dir="other"))
         self.assertEqual(config.dataset.audio_dir, Path("other"))
         self.assertEqual(config.dataset.metadata, Path("data/captions.csv"))
         self.assertEqual(config.dataset.text_column, "text")
@@ -82,7 +83,7 @@ class PreflightTests(unittest.TestCase):
     def test_invalid_config_and_arguments_are_redacted(self) -> None:
         for content in (
             "schema_version = true",
-            "schema_version = 2",
+            "schema_version = 3",
             'secret = "private',
             "schema_version = 1\n[dataset]\ntext_column = 1",
         ):
@@ -154,9 +155,14 @@ class PreflightTests(unittest.TestCase):
         from safetensors import safe_open
         from safetensors.torch import save_file
 
-        from drama_trainer.runtime import Run
-        from drama_trainer.sampling import overlay
-        from drama_trainer.tower import ATTN, FFN, AudioTower, Shape
+        from drama_trainer.backends.drama3.model.tower import (
+            ATTN,
+            FFN,
+            AudioTower,
+            Shape,
+        )
+        from drama_trainer.backends.drama3.say_a.runtime import Run
+        from drama_trainer.backends.drama3.say_a.sampling import overlay
 
         cfg = Shape(
             dim=4,
@@ -287,12 +293,24 @@ class PreflightTests(unittest.TestCase):
         )
         with (
             patch(
-                "drama_trainer.doctor._gpu", return_value={"error": "cuda_unavailable"}
+                "drama_trainer.backends.drama3.say_a.doctor._gpu",
+                return_value={"error": "cuda_unavailable"},
             ),
-            patch("drama_trainer.doctor._available_ram", return_value=1024),
-            patch("drama_trainer.doctor._disk", return_value=2048),
-            patch("drama_trainer.doctor._version", side_effect=[(3, 26), (11, 8)]),
-            patch("drama_trainer.doctor.shutil.which", return_value="tool"),
+            patch(
+                "drama_trainer.backends.drama3.say_a.doctor._available_ram",
+                return_value=1024,
+            ),
+            patch(
+                "drama_trainer.backends.drama3.say_a.doctor._disk", return_value=2048
+            ),
+            patch(
+                "drama_trainer.backends.drama3.say_a.doctor._version",
+                side_effect=[(3, 26), (11, 8)],
+            ),
+            patch(
+                "drama_trainer.backends.drama3.say_a.doctor.shutil.which",
+                return_value="tool",
+            ),
         ):
             _, resources, inputs = diagnose(config)
         self.assertEqual(inputs, ["metadata"])
@@ -306,9 +324,11 @@ class PreflightTests(unittest.TestCase):
         )
 
     def test_native_bf16_probe(self) -> None:
-        from drama_trainer.doctor import _gpu
+        from drama_trainer.backends.drama3.say_a.doctor import _gpu
 
-        with patch("drama_trainer.doctor.import_module") as importer:
+        with patch(
+            "drama_trainer.backends.drama3.say_a.doctor.import_module"
+        ) as importer:
             torch = importer.return_value
             torch.__version__ = "test"
             torch.version.cuda = "12.8"

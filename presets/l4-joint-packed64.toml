@@ -1,0 +1,43 @@
+schema_version = 2
+
+[pipeline]
+doctor = true
+validate = true
+cache = true
+verify = false
+train = true
+sample = false
+export = true
+
+[kernel]
+expert_mode = "packed64"
+compile_model = false
+
+[adapter]
+type = "lora"
+target = "joint"
+backbone_suffix_layers = 8
+groups = ["backbone_attn", "backbone_shared_mlp", "tower_attn", "tower_mlp"]
+rank = 16
+alpha = 32.0
+dropout = 0.05
+precision = "fp32"
+
+[optimizer]
+type = "adamw"
+learning_rate = 4e-5
+weight_decay = 0.01
+fused = true
+scheduler = "cosine"
+warmup_steps = 50
+min_lr_ratio = 0.0
+max_grad_norm = 1.0
+
+[training]
+epochs = 1
+micro_batch_size = 8
+max_padded_tokens = 1536
+gradient_accumulation = 1
+gradient_checkpointing = false
+length_bucketing = true
+seed = 42

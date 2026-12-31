@@ -5,14 +5,12 @@ from itertools import pairwise
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
 import torch
 from test_backbone import toy_suffix
 
-from drama_trainer import packed_cuda
-from drama_trainer.backbone import _route
-from drama_trainer.config import ConfigError
-from drama_trainer.expert_compare import _difference
-from drama_trainer.fitq_weights import (
+from drama_trainer.backends.drama3.kernels import packed_cuda
+from drama_trainer.backends.drama3.kernels.fitq_weights import (
     _CODES,
     RoutedExperts,
     _compile_decoder,
@@ -20,16 +18,18 @@ from drama_trainer.fitq_weights import (
     _decoder_headers,
     _PackedProjection,
 )
-from drama_trainer.joint import valid_prefix_indices
-from drama_trainer.packed_cuda import (
+from drama_trainer.backends.drama3.kernels.packed_cuda import (
     FrozenProduct,
     assignment_layout,
     compact_layout,
     compile_product,
     product_spec,
 )
-from drama_trainer.profiling import routing_stats
-from drama_trainer.training import Settings
+from drama_trainer.backends.drama3.model.backbone import _route
+from drama_trainer.backends.drama3.model.joint import valid_prefix_indices
+from drama_trainer.config import ConfigError
+from drama_trainer.core.benchmark import _difference, routing_stats
+from drama_trainer.core.loop import Settings
 
 
 class CompactTests(unittest.TestCase):
@@ -55,6 +55,7 @@ class CompactTests(unittest.TestCase):
             torch.tensor([[2, 5]] * 64 + [[5, 1]]),
         ):
             order, ends = compact_layout(ids, 7)
+            self.assertEqual(order.dtype, torch.int32)
             self.assertEqual(ends.dtype, torch.int32)
             self.assertEqual(
                 order.tolist(),
@@ -217,7 +218,7 @@ class GroupedTests(unittest.TestCase):
         model.compact = True
         if device == "cuda":
             with patch(
-                "drama_trainer.fitq_weights._route_slots",
+                "drama_trainer.backends.drama3.kernels.fitq_weights._route_slots",
                 side_effect=AssertionError("unexpected padding"),
             ):
                 actual = compare(model(x, ids, weights))
@@ -237,7 +238,10 @@ class GroupedTests(unittest.TestCase):
                     ]
                 )
 
-            with patch("drama_trainer.fitq_weights._grouped_mm", return_value=grouped):
+            with patch(
+                "drama_trainer.backends.drama3.kernels.fitq_weights._grouped_mm",
+                return_value=grouped,
+            ):
                 args = (expert, offs, None, model.h)
                 mid = model.gate_up(x, *args, gather=order, top_k=2)
                 out = model.down(mid, *args, swiglu=True, scatter=order)
@@ -249,6 +253,7 @@ class GroupedTests(unittest.TestCase):
     def test_cpu_jagged_projection_reference(self):
         self.check_grouped("cpu")
 
+    @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA")
     def test_compact_grouped_mm_and_gradients(self):
         self.check_grouped("cuda")
@@ -257,6 +262,7 @@ class GroupedTests(unittest.TestCase):
 BRIDGE = Path("build/drama_bridge")
 
 
+@pytest.mark.cuda
 @unittest.skipUnless(
     torch.cuda.is_available() and BRIDGE.is_file(), "CUDA + native build"
 )
@@ -272,6 +278,8 @@ class PackedTests(unittest.TestCase):
         for rows in (16, 32, 64):
             ids = torch.tensor([255, 3] * rows + [6, 255], device="cuda")[:, None]
             order, plan = packed_cuda.grouped_layout(ids, 256, rows, self.api)
+            self.assertEqual(order.dtype, torch.int32)
+            self.assertEqual(plan.dtype, torch.int32)
             self.assertEqual(
                 order.tolist(), sorted(range(len(ids)), key=ids.tolist().__getitem__)
             )

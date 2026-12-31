@@ -1,37 +1,54 @@
 # 아키텍처 개요
 
-Drama 3의 앞부분(Codec + Backbone 0~31층)은 사전 캐시로 고정하고, 뒷부분(Backbone 32~39층 + Audio Tower 13층)만 PyTorch에서 LoRA로 공동 학습한다.
+Drama 3의 앞부분(Codec + Backbone 0~31층)은 사전 캐시로 고정하고, 뒷부분(Backbone 32~39층 + Audio Tower 13층)에 어댑터를 공동 학습한다. [개발 방향](direction.md)에 따라 코드베이스를 **4개 계층과 4개 확장 슬롯**으로 분리·재조합한다.
 
 ```mermaid
 flowchart LR
-  subgraph Native["Say-A 브리지 (build/drama_bridge)"]
-    ENC["Codec 인코딩"] --> PRE["Backbone 0~31층"]
-  end
-  subgraph PyTorch["PyTorch 학습 (src/drama_trainer)"]
-    CACHE[("codec-v2 · prefix32")] --> TRAIN["32~39층 + Audio Tower LoRA"]
-  end
-  subgraph Infer["추론 (Say-A + Overlay)"]
-    ADP["adapter.safetensors"] --> OV["병합 · 오버레이"] --> GEN["sample / clone / serve"]
-  end
-  PRE --> CACHE
-  TRAIN --> ADP
+  CLI["cli.py (run + 개별 명령)"] --> CFG["config/ (pydantic v2 · extends · stage-report)"]
+  CLI --> CORE["core/ (pipeline · loop · 4개 슬롯 · benchmark)"]
+  CORE --> BE["backends/drama3/ (model · kernels · data · say_a)"]
+  BE --> NATIVE["native/ (Say-A 브리지 패치)"]
 ```
 
-## 어디를 보면 되나
+## 1. 목표 디렉터리 구조
 
-| 구역 | 위치 | 역할 |
+| 구역 | 위치 | 역할 | 의존 규칙 |
+|---|---|---|---|
+| **설정·리포트 규약** | `src/drama_trainer/config/` | `pydantic` v2 TOML 스키마(`schema_version = 2` + v1 호환), `extends` 로더, `resolved-config.toml`, `stage-report.json` | 내부 최하위 (외부 모듈 미참조) |
+| **코어 엔진·계약** | `src/drama_trainer/core/` | `run` 파이프라인 오케스트레이터, 학습 루프, 4개 확장 슬롯 `Protocol`·레지스트리, 기본 어댑터/옵티마이저/훅, GPU 계측·벤치마크 | `config/`만 참조 (`backends/` import 금지) |
+| **Drama 3 전용 백엔드** | `src/drama_trainer/backends/drama3/` | `model/`(32~39층 Backbone·Audio Tower·공동 손실), `kernels/`(FITQ2·CUDA·Triton), `data/`(CSV/WAV·캐시), `say_a/`(브리지·추론·`verify`) | `core/`·`config/` 참조 (`backends → core → config` 단방향) |
+| **CLI 진입점** | `src/drama_trainer/cli.py` | 단일 `run --config` 및 기존 개별 명령 연결 | `config/`·`core/`·`backends/` 조합 |
+| **프리셋 · 가드 스크립트** | `presets/` · `scripts/guards/` | 자주 쓰는 일반 TOML 프리셋 파일, 자동 안전장치·게이트 스크립트 | CLI 및 검증 도구로 실행 |
+| **네이티브 브리지** | `native/` | 고정 Say-A 커밋 기반 `build/drama_bridge` 패치·빌드 스크립트 | `backends/drama3/say_a/`에서만 호출 |
+
+## 2. 4개 확장 슬롯 (`typing.Protocol` + 경량 레지스트리)
+
+코어 학습 루프를 수정하지 않고 최신 학습·최적화 기법을 교체·비교하기 위한 경계다. 1차 개편에서는 기존 Drama 3 기본 구현만 각 슬롯에 연결한다.
+
+| 슬롯 | 계약 위치 | 기본 연결 구현 | 확장 대상 |
+|---|---|---|---|
+| **Adapter** | `core/contracts.py` | FP32 LoRA (`adapter.safetensors` 기존 키 호환) | DoRA, HydraLoRA, SVD 초기화 등 |
+| **Optimizer & Scheduler** | `core/contracts.py` | fused AdamW · `torch.optim.Muon` · `cosine`/`constant` | 신규 옵티마이저, EMA, WSD 등 |
+| **Train Hook** | `core/contracts.py` | 기존 gradient 계측·채취 훅 | 숨소리 masked loss, 클론 보존 정규화, 커스텀 로깅 |
+| **Model / Inference Backend** | `core/contracts.py` | Drama 3 FITQ + Say-A 브리지 (`backends/drama3/`) | 독립 FITQ 디코더, 자체 코덱·0~31층·추론, 신규 커널 |
+
+## 3. 핵심 설계 경계와 최소 관측성
+
+- **32층 분할 및 동결**: 0~31층 출력을 `prefix32`로 캐시해 24 GB GPU에서 32~39층과 Audio Tower만 공동 학습한다. MoE 라우터와 256개 개별 전문가는 동결한다([전문가 커널](expert_modes.md)).
+- **캐시·어댑터 안정성**: `prefix32` 캐시 키에는 브리지 바이너리 해시가 들어가지 않는다. 추론 시 원본 가중치를 수정하지 않고 Audio Tower 병합과 32~39층 저랭크 오버레이를 적용한다.
+- **최소 관측성 3원칙**:
+  1. `pydantic` 검증으로 시작 전 오타·범위 오류를 즉시 차단하고, 병합된 `resolved-config.toml`을 출력 폴더에 저장한다.
+  2. 실패 시 `[단계/부품]` 표기와 함께, Say-A 브리지 실패에는 `stderr` 끝부분을 함께 출력한다.
+  3. 단계 경계 요약은 `stage-report.json`에 기록하고, 학습 중 NaN/Inf 발생 시 해당 `step`·배치 ID·항별 손실을 1줄 로그로 남기고 즉시 중단한다.
+
+## 4. 자동 안전장치 스크립트 (`scripts/guards/`)
+
+구조 개편과 후속 최적화에서 무회귀와 경계 규칙을 자동 검사한다.
+
+| 스크립트 | 역할 | 사용 예 |
 |---|---|---|
-| CLI · 설정 · 입력 검사 | `src/drama_trainer/` (`cli`, `config`, `doctor`, `dataset`) | 명령 진입점, TOML 검증, 환경·WAV/CSV 검사 |
-| 캐시 · 런타임 | `src/drama_trainer/` (`runtime`, `cache`) | 모델 식별, 2단계 캐시 생성·복원 |
-| 모델 · 커널 | `src/drama_trainer/` (`backbone`, `tower`, `joint`, `fitq_weights`, `packed_cuda`, `fitq_matmul.cu`, `triton_delta`) | 32~39층 백본, 13층 오디오 타워, FITQ2/MoE/DeltaNet 커널 |
-| 학습 · 검증 · 실험 | `src/drama_trainer/` (`training`, `joint_verify`, `parity`, `experiments`, `expert_compare`, `profiling`) | 학습 루프, 원본 대비 수치 검증, 벤치마크·프로파일·`replay` |
-| 추론 연동 | `src/drama_trainer/` (`sampling`) | 어댑터 오버레이 생성 및 브리지 호출 |
-| 네이티브 패치 | `native/` (`build_core.sh`, `trainer_bridge.cpp`, 4개 `.patch`) | Say-A 고정 커밋에서 코어·캐시·오버레이용 브리지 빌드 |
-
-## 핵심 설계 경계 (코드만 봐서는 놓치기 쉬운 점)
-
-- **왜 32층에서 자르나**: 0~31층 출력을 캐시해 두면 학습 시 24 GB GPU에서 뒷 8층과 Audio Tower만 올려 공동 학습할 수 있다.
-- **무엇이 학습되고 동결되나**: 32~39층 Attention·Shared MLP와 Audio Tower에만 LoRA를 학습한다. Codec, 0~31층, MoE 라우터 및 256개 개별 전문가는 동결한다([전문가 커널](expert_modes.md)).
-- **캐시와 뒷단 분리**: 32층 캐시 키에는 브리지 바이너리 해시가 들어가지 않아, 뒷단 커널·학습 코드를 바꿔도 기존 캐시를 그대로 재사용한다.
-- **추론 시 LoRA 적용 방식**: 원본 가중치 파일은 건드리지 않는다. Audio Tower 변화량은 임시 오버레이에 병합하고, 32~39층 Backbone은 저랭크 항을 추론 중 출력에 덧씌운다.
-- **프로세스 분리**: 캐시 생성 시 Codec 인코딩과 0~31층 추출은 VRAM 충돌을 피하기 위해 별도 브리지 프로세스로 나뉜다.
+| `check_frozen.py` | 검증된 CUDA/Triton 커널과 `native/` 패치의 SHA-256 해시 불변 확인 | `python scripts/guards/check_frozen.py` |
+| `check_boundaries.py` | `core/` → `backends/` 역참조, 순환 의존, 깨진 import AST 검사 | `python scripts/guards/check_boundaries.py` |
+| `check_ownership.py` | 병렬 작업 시 변경 파일이 지정된 소유 범위를 벗어나지 않았는지 검사 | `python scripts/guards/check_ownership.py --worker <id>` |
+| `check_local.py` | `ruff` + 불변·경계 검사 + Windows CPU 단위/계약 테스트 일괄 실행 | `python scripts/guards/check_local.py` |
+| `check_l4_report.py` | Colab L4 실행 JSON 결과를 [L4 최적화 리포트](reports/l4_v2_optimized.md) 기준치와 비교 판정 | `python scripts/guards/check_l4_report.py <result.json>` |

@@ -3,13 +3,25 @@
 import argparse
 import json
 import sys
-from dataclasses import replace
 from pathlib import Path
 from typing import NoReturn
 
-from .config import ConfigError, load_config
-from .dataset import validate
-from .doctor import diagnose
+from .backends.drama3 import register_drama3_backend, to_legacy_config
+from .backends.drama3.data.dataset import validate
+from .backends.drama3.say_a.doctor import diagnose
+from .config import (
+    EXIT_CONFIG,
+    EXIT_ENV,
+    EXIT_INPUT,
+    EXIT_OK,
+    EXIT_RUNTIME,
+    AppConfig,
+    ConfigError,
+    Failure,
+    load_app_config,
+    load_stage_report,
+)
+from .core.registry import get_backend
 
 
 class Parser(argparse.ArgumentParser):
@@ -37,6 +49,7 @@ def _parser() -> Parser:
         "validate", parents=[common], allow_abbrev=False, help="CSV와 WAV 검사"
     )
     for name in (
+        "run",
         "cache",
         "verify",
         "train",
@@ -78,6 +91,7 @@ def _parser() -> Parser:
         if name in ("train", "resume"):
             cmd.add_argument("--epochs", type=int)
             cmd.add_argument("--max-steps", type=int)
+        if name in ("run", "train", "resume"):
             cmd.add_argument("--dry-run", action="store_true")
             cmd.add_argument("--non-interactive", action="store_true")
         if name == "resume":
@@ -114,7 +128,7 @@ def _status(out: Path) -> dict:
     status = json.loads(path.read_bytes()) if path.is_file() else {}
     if checkpoint and status.get("step") != int(checkpoint.stem[5:]):
         # Colab may have stopped between committing the step and writing status.json.
-        from .training import read
+        from .core.loop import read
 
         status = read(checkpoint).get("status")
         if not status or status.get("step") != int(checkpoint.stem[5:]):
@@ -124,38 +138,77 @@ def _status(out: Path) -> dict:
     return status
 
 
-def _dispatch(options, config) -> dict:
+def _pipeline_summary(config: AppConfig, stages, dry_run: bool) -> dict:
+    out = Path(config.training.output_dir)
+    return {
+        "dry_run": dry_run,
+        "stages": {name: entry.status for name, entry in stages.items()},
+        "resolved_config": (out / "resolved-config.toml").as_posix(),
+        "stage_report": (out / "stage-report.json").as_posix(),
+    }
+
+
+def _dispatch(options, config: AppConfig) -> dict:
     cmd = options.command
-    out = config.output_dir
+    out = Path(config.training.output_dir)
     if cmd == "status":
         return _status(out)
-    from .cache import cache
-    from .experiments import benchmark, replay
-    from .runtime import Run, positive
-    from .sampling import overlay, synthesize
-    from .training import train, verify
+
+    from .core import register_builtins
+
+    register_builtins()
+    register_drama3_backend()
+    backend = get_backend("drama3")
+    if cmd == "run":
+        from .core.pipeline import run_pipeline
+
+        plan = run_pipeline(
+            config,
+            backend,
+            dry_run=options.dry_run,
+            bridge=options.bridge,
+            non_interactive=options.non_interactive,
+        )
+        return _pipeline_summary(config, plan.stages, options.dry_run)
 
     if cmd == "replay":
-        return replay(config, options.first, options.last, options.lr_scale)
-    if options.model_dir:
-        config = replace(config, model_dir=options.model_dir)
-    run = Run.open(config, options.bridge)
+        from .core.benchmark import replay_run
+
+        return replay_run(
+            backend,
+            config,
+            first=options.first,
+            last=options.last,
+            lr_scale=options.lr_scale,
+        )
     if cmd == "benchmark":
-        return benchmark(
-            run,
-            options.steps,
-            options.batch,
-            options.rank,
-            options.longest,
+        from .core.benchmark import benchmark_run
+
+        return benchmark_run(
+            backend,
+            config,
+            bridge=options.bridge,
+            steps=options.steps,
+            batch=options.batch,
+            rank=options.rank,
+            longest=options.longest,
             mixed=options.mixed,
             profile=options.profile,
         )
     if cmd == "cache":
-        limit = None if options.limit is None else positive(options.limit, "limit")
-        return cache(run, limit, codec_from_bridge=options.codec_from_bridge)
+        if options.limit is not None and options.limit < 1:
+            raise ConfigError("limit 설정을 확인하세요.")
+        return backend.build_cache(
+            config,
+            bridge=options.bridge,
+            limit=options.limit,
+            codec_from_bridge=options.codec_from_bridge,
+        ).outputs
     if cmd == "verify":
-        return verify(run)
+        return backend.verify(config, bridge=options.bridge).outputs
     if cmd in ("train", "resume"):
+        from .core.loop import train_run
+
         start = None
         if cmd == "resume":
             start = options.checkpoint
@@ -163,15 +216,17 @@ def _dispatch(options, config) -> dict:
                 start = _latest_checkpoint(out)
                 if start is None:
                     raise ConfigError("저장된 체크포인트가 없습니다.")
-        return train(
-            run,
-            epochs=options.epochs,
+        return train_run(
+            backend,
+            config,
+            bridge=options.bridge,
             max_steps=options.max_steps,
             dry_run=options.dry_run,
-            resume=start,
+            non_interactive=options.non_interactive,
+            resume_checkpoint=start,
         )
     if cmd == "sample" and options.base:
-        return synthesize(run, None)
+        return backend.sample(config, bridge=options.bridge, base=True).outputs
     adapter = options.adapter
     if options.step is not None:
         adapter = out / f"adapter-{options.step:09d}.safetensors"
@@ -180,23 +235,20 @@ def _dispatch(options, config) -> dict:
     if not adapter or not adapter.is_file():
         raise ConfigError("저장된 어댑터가 없습니다.")
     if cmd == "sample":
-        return synthesize(run, adapter)
-    if options.adapter_only:
-        if run.split_layer == 32:
-            from .sampling import backbone_overlay
-
-            backbone_overlay(run, adapter)
-        run.load_adapter(run.tower("cpu"), adapter)
-        return {"adapter": str(adapter)}
-    target = out / "export" / (adapter.stem + "-bf16.safetensors")
-    overlay(run, adapter, target)
-    return {"overlay": str(target)}
+        return backend.sample(config, bridge=options.bridge, adapter=adapter).outputs
+    return backend.export(
+        config,
+        bridge=options.bridge,
+        adapter=adapter,
+        adapter_only=options.adapter_only,
+    ).outputs
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     command = "dataset validate" if args[:2] == ["dataset", "validate"] else None
     if args and args[0] in (
+        "run",
         "doctor",
         "cache",
         "verify",
@@ -210,52 +262,58 @@ def main(argv: list[str] | None = None) -> int:
     ):
         command = args[0]
 
-    code = 0
+    code = EXIT_OK
     message = None
+    config = None
     report: dict[str, object] = {}
     try:
         options = _parser().parse_args(args)
-        config = load_config(
-            options.config, audio_dir=options.audio_dir, metadata=options.metadata
+        config = load_app_config(
+            options.config,
+            audio_dir=options.audio_dir,
+            metadata=options.metadata,
+            model_dir=getattr(options, "model_dir", None),
+            epochs=getattr(options, "epochs", None),
         )
         if options.command == "doctor":
-            report, resources, inputs = diagnose(config)
+            report, resources, inputs = diagnose(to_legacy_config(config))
             report["resource_errors"] = resources
             report["input_errors"] = inputs
             if resources:
-                code, message = 3, "실행 환경을 확인하세요."
+                code, message = EXIT_ENV, "실행 환경을 확인하세요."
             elif inputs:
-                code, message = 4, "입력 경로를 확인하세요."
+                code, message = EXIT_INPUT, "입력 경로를 확인하세요."
         elif options.command == "dataset":
-            result = validate(config.dataset)
+            result = validate(to_legacy_config(config).dataset)
             report = result.report()
             if result.issues:
-                code, message = 4, "입력 데이터 검사에 실패했습니다."
+                code, message = EXIT_INPUT, "입력 데이터 검사에 실패했습니다."
         else:
+            report = _dispatch(options, config)
+    except Failure as error:
+        code, message = error.code, str(error)
+        if command == "run" and config is not None:
+            path = Path(config.training.output_dir) / "stage-report.json"
             try:
-                report = _dispatch(options, config)
-            except ImportError:
-                code, message = 3, "Colab의 train 의존성을 확인하세요."
-            except ConfigError:
-                raise
-            except (KeyError, ValueError, TypeError):
-                code, message = 2, "학습 설정 또는 저장 파일 형식을 확인하세요."
-            except Exception as error:
-                from .runtime import Failure
-
-                if isinstance(error, Failure):
-                    code, message = error.code, str(error)
-                elif isinstance(error, OSError):
-                    raise
-                else:
-                    code = 3 if type(error).__name__ == "OutOfMemoryError" else 5
-                    message = f"{options.command} 실행 실패 ({type(error).__name__})"
+                saved = load_stage_report(path)
+            except Failure:
+                pass  # Preserve the original failure if the report is unreadable.
+            else:
+                report = _pipeline_summary(config, saved.stages, options.dry_run)
     except ConfigError as error:
-        code, message = 2, str(error)
+        code, message = EXIT_CONFIG, str(error)
+    except ImportError:
+        code, message = EXIT_ENV, "Colab의 train 의존성을 확인하세요."
+    except (KeyError, ValueError, TypeError):
+        code, message = EXIT_CONFIG, "학습 설정 또는 저장 파일 형식을 확인하세요."
     except OSError:
-        code, message = 4, "입력 경로에 접근할 수 없습니다."
+        code, message = EXIT_INPUT, "입력 경로에 접근할 수 없습니다."
+    except Exception as error:  # noqa: BLE001 - keep private values out of CLI errors
+        code = EXIT_ENV if type(error).__name__ == "OutOfMemoryError" else EXIT_RUNTIME
+        message = f"{command} 실행 실패 ({type(error).__name__})"
 
-    artifacts = [report[k] for k in ("checkpoint", "adapter", "overlay") if k in report]
+    keys = ("checkpoint", "adapter", "overlay", "resolved_config", "stage_report")
+    artifacts = [report[k] for k in keys if k in report]
     samples = report.get("samples")
     if isinstance(samples, list):
         artifacts.extend(samples)
@@ -275,6 +333,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if message:
             print(message, file=sys.stderr)
-        if report:
+        if command == "run" and report:
+            print("run --dry-run" if report["dry_run"] else "run")
+            for name, status in report["stages"].items():
+                print(f"  {name}: {status}")
+            print(report["resolved_config"])
+            print(report["stage_report"])
+        elif report:
             print(json.dumps(report, ensure_ascii=False, indent=2))
     return code

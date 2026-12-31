@@ -6,11 +6,13 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from .cache import batch, bridge, comparison_record, extract
+from drama_trainer.core.loop import Settings, update
+
+from ..data.cache import batch, comparison_record, extract
+from .bridge import bridge
 from .parity import compare_scores
 from .runtime import Failure, Run
 from .sampling import overlay
-from .training import Settings, update
 
 
 @torch.no_grad()
@@ -19,12 +21,13 @@ def _scores(model, inputs, p):
     return semantic[0, p - 1 :].cpu(), codes.cpu()
 
 
-def verify_joint(run: Run) -> dict:
+def verify_joint(run: Run, *, backend=None) -> dict:
     record = comparison_record(run)
     limits = run.config.sections.get("verification", {})
     torch.manual_seed(42)
     torch.cuda.reset_peak_memory_stats()
     model = run.model("cuda")
+    model._drama_run = run
     p = record["prompt"]
     inputs = batch([record], run.shape, run.limit, "cuda", split_layer=32)
     model.set_adapters(False)
@@ -41,7 +44,7 @@ def verify_joint(run: Run) -> dict:
     settings = Settings.read(run.config.sections["training"], 1)
     optimizer = settings.build_optimizer(model.parameters())
     report["one_update"] = update(
-        model.train(), optimizer, [record], settings, run.limit, "cuda"
+        model.train(), optimizer, [record], settings, run.limit, "cuda", backend=backend
     )
     trained = _scores(model, inputs, p)
     report["update_max_abs"] = {
@@ -91,3 +94,48 @@ def verify_joint(run: Run) -> dict:
             trained[1], native["reference"], "adapted_codebook", limits
         )
     return report
+
+
+def verify_tower(run: Run, *, backend=None) -> dict:
+    record = comparison_record(run)
+    torch.manual_seed(42)
+    tower = run.tower("cuda").eval()
+    tower._drama_run = run
+    inputs = batch([record], run.shape, run.limit, "cuda")
+    with torch.no_grad():
+        tower.set_adapters(False)
+        original = tower(*inputs, scores=True)
+        tower.set_adapters(True)
+        initialized = tower(*inputs, scores=True)
+        if not torch.equal(original, initialized):
+            raise Failure(6, "LoRA 초기화 출력 불일치")
+        metrics = compare_scores(
+            original,
+            record["reference"],
+            "codebook",
+            run.config.sections.get("verification", {}),
+        )
+        for key in ("max_abs", "kl", "top1"):
+            metrics[key] = [head[key] for head in metrics["per_codebook"]]
+    settings = Settings.read(run.config.sections.get("training", {}), 1)
+    optimizer = settings.build_optimizer(tower.parameters())
+    stats = update(
+        tower.train(), optimizer, [record], settings, run.limit, "cuda", backend=backend
+    )
+    if not any(
+        bool(torch.count_nonzero(p))
+        for name, p in tower.named_parameters()
+        if name.endswith(".b")
+    ):
+        raise Failure(6, "LoRA B에 갱신이 없습니다.")
+    with TemporaryDirectory() as tmp, torch.no_grad():
+        path = Path(tmp) / "adapter.safetensors"
+        before = tower.eval()(*inputs, scores=True)
+        run.save_adapter(tower, path)
+        for p in tower.parameters():
+            p.zero_()
+        run.load_adapter(tower, path)
+        after = tower(*inputs, scores=True)
+        if not torch.equal(before, after):
+            raise Failure(6, "저장 후 재로드 결과 불일치")
+    return {"parity": metrics, "one_update": stats, "reload_equal": True}

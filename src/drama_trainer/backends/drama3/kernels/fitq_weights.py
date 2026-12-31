@@ -15,11 +15,12 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 import torch
-from safetensors import safe_open
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .config import expert_mode
+from drama_trainer.config import expert_mode
+
+from ..model.tower import LoRA, Projection
 from .packed_cuda import (
     INPUT,
     OUTPUT,
@@ -32,10 +33,9 @@ from .packed_cuda import (
     grouped_layout,
     product_spec,
 )
-from .tower import LoRA, Projection
 
 if TYPE_CHECKING:
-    from .runtime import Run
+    from ..say_a.runtime import Run
 
 
 _PREFIX = "model.language_model."
@@ -215,6 +215,8 @@ class _Reader:
         if not 0 <= idx < len(self.shards):
             raise ValueError("Invalid FITQ shard index")
         if idx not in self.files:
+            from safetensors import safe_open
+
             self.files[idx] = self.stack.enter_context(
                 safe_open(str(self.shards[idx]), framework="pt", device="cpu")
             )

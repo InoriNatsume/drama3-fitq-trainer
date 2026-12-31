@@ -7,7 +7,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .profiling import checkpoint_block
+from drama_trainer.core.benchmark import checkpoint_block
 
 
 @dataclass(frozen=True)

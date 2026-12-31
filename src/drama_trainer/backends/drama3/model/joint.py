@@ -6,7 +6,8 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .profiling import span
+from drama_trainer.core.benchmark import span
+
 from .tower import AudioTower
 
 if TYPE_CHECKING:

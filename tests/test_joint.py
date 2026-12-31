@@ -6,13 +6,14 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import torch
-from safetensors.torch import save_file
 from test_training import example, tiny_weights
 from torch import nn
 from torch.nn import functional as F
 
-from drama_trainer.cache import (
+from drama_trainer.backends.drama3 import register_drama3_backend
+from drama_trainer.backends.drama3.data.cache import (
     batch,
     cache,
     cached_rows,
@@ -20,12 +21,8 @@ from drama_trainer.cache import (
     save_record,
     state_path,
 )
-from drama_trainer.config import Config, ConfigError, Dataset
-from drama_trainer.joint import JointModel, semantic_sum
-from drama_trainer.parity import compare_scores
-from drama_trainer.runtime import Failure, Run
-from drama_trainer.sampling import backbone_overlay
-from drama_trainer.tower import (
+from drama_trainer.backends.drama3.model.joint import JointModel, semantic_sum
+from drama_trainer.backends.drama3.model.tower import (
     ATTN,
     FFN,
     AudioTower,
@@ -36,7 +33,11 @@ from drama_trainer.tower import (
     norm,
     rotate,
 )
-from drama_trainer.training import Settings, update
+from drama_trainer.backends.drama3.say_a.parity import compare_scores
+from drama_trainer.backends.drama3.say_a.runtime import Run
+from drama_trainer.backends.drama3.say_a.sampling import backbone_overlay
+from drama_trainer.config import Config, ConfigError, Dataset, Failure
+from drama_trainer.core.loop import Settings, update
 
 
 def _unfused(block, bases, h, e, angles, enabled):
@@ -206,6 +207,7 @@ class FusedTowerTests(unittest.TestCase):
         self.cfg = replace(self.cfg, rotary_interleaved=False)
         self._check_block(torch.bfloat16, "cpu", training=False)
 
+    @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
     def test_unfused_parity_cuda(self):
         self.cfg = replace(self.cfg, n_head=16, head_dim=256, rotary_percent=0.25)
@@ -343,10 +345,13 @@ class JointTests(unittest.TestCase):
         save_record(path, self.records[1])
         original = path.read_bytes()
         with (
-            patch("drama_trainer.cache.build_rows", return_value=rows) as build,
-            patch("drama_trainer.cache.bridge") as bridge,
             patch(
-                "drama_trainer.cache.extract", return_value={**self.records[1], **extra}
+                "drama_trainer.backends.drama3.data.cache.build_rows", return_value=rows
+            ) as build,
+            patch("drama_trainer.backends.drama3.data.cache.bridge") as bridge,
+            patch(
+                "drama_trainer.backends.drama3.data.cache.extract",
+                return_value={**self.records[1], **extra},
             ),
         ):
             before = cached_rows(run)[1]
@@ -410,6 +415,9 @@ class JointTests(unittest.TestCase):
         self.assertEqual(joint, state_path(self.run_joint, "same"))
 
     def test_export_rejects_incomplete_backbone(self):
+        pytest.importorskip("safetensors")
+        from safetensors.torch import save_file
+
         run = self.run_joint
         stem = "model.language_model.layers.32.linear_attn."
         name = stem + "in_proj_qkv.weight"
@@ -444,6 +452,10 @@ class JointTests(unittest.TestCase):
         )
 
     def test_update_and_safe_reload(self):
+        pytest.importorskip("safetensors")
+        from safetensors.torch import save_file
+
+        register_drama3_backend()
         run = self.run_joint
         tuning = run.tuning()
         weights = tiny_weights(self.cfg)

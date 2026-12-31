@@ -3,10 +3,11 @@
 import unittest
 from pathlib import Path
 
+import pytest
 import torch
 from torch.nn import functional as F
 
-from drama_trainer.fitq_weights import (
+from drama_trainer.backends.drama3.kernels.fitq_weights import (
     Plain8Projection,
     RoutedExperts,
     _a8_ste,
@@ -21,8 +22,8 @@ from drama_trainer.fitq_weights import (
     _route_slots,
     _signs,
 )
-from drama_trainer.packed_cuda import compact_layout
-from drama_trainer.tower import LoRA
+from drama_trainer.backends.drama3.kernels.packed_cuda import compact_layout
+from drama_trainer.backends.drama3.model.tower import LoRA
 
 
 class FitqWeightTests(unittest.TestCase):
@@ -47,6 +48,8 @@ class FitqWeightTests(unittest.TestCase):
         signs = torch.randint(0, 2, (4, 256), dtype=torch.int8) * 2 - 1
         scales = torch.randn(4, 256)
         si, e, perm = [t.to(device) for t in (signs, expert, order)]
+        self.assertEqual(e.dtype, torch.int32)
+        self.assertEqual(perm.dtype, torch.int32)
 
         def rotate(z):
             return ((z.reshape(-1, 128) @ h) * (128**-0.5)).view_as(z)
@@ -110,10 +113,12 @@ class FitqWeightTests(unittest.TestCase):
     def test_cpu_transform_values_and_ste_gradients(self):
         self.check_transforms("cpu")
 
+    @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA")
     def test_fused_transform_values_and_ste_gradients(self):
         self.check_transforms("cuda")
 
+    @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA")
     def test_cuda_plain8_lora_gradients(self):
         torch.manual_seed(61)

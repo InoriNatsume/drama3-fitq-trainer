@@ -6,6 +6,7 @@ usage() {
 Usage: bash scripts/run_colab.sh <command> <path> [extra args...]
 
   setup     <SAY_A_PATH>              Install, build the bridge, and run tests
+  run       <CONFIG> [extra args...]  Run enabled pipeline stages
   prepare   <CONFIG>                  Check inputs, verify, cache, and dry-run
   benchmark <CONFIG> [extra args...]  Measure 3 steps with batch 8 and rank 16
   train     <CONFIG> [extra args...]  Start non-interactive training
@@ -30,6 +31,9 @@ fi
 CFG=$2
 shift 2
 case "$command" in
+    run)
+        DRAMA_CODEC_DEVICE="${DRAMA_CODEC_DEVICE:-cuda}" drama-trainer run --config "$CFG" --non-interactive "$@"
+        ;;
     prepare)
         [[ $# -eq 0 ]] || usage
         drama-trainer doctor --config "$CFG"

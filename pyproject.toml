@@ -7,6 +7,7 @@ name = "drama3-fitq-trainer"
 version = "0.1.0.dev0"
 requires-python = ">=3.11"
 description = "Drama 3 FITQ training tools"
+dependencies = ["pydantic>=2.0"]
 
 [project.scripts]
 drama-trainer = "drama_trainer.cli:main"
@@ -19,4 +20,9 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-drama_trainer = ["fitq_matmul.cu"]
+drama_trainer = ["backends/drama3/kernels/fitq_matmul.cu"]
+
+[tool.pytest.ini_options]
+markers = ["cuda: tests requiring an NVIDIA CUDA GPU"]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -12,13 +12,14 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .config import expert_mode
-from .fitq_weights import Plain8Projection
-from .profiling import checkpoint_block, span
+from drama_trainer.config import expert_mode
+from drama_trainer.core.benchmark import checkpoint_block, span
+
+from ..kernels.fitq_weights import Plain8Projection
 from .tower import LoRA, Projection, norm, rotate
 
 if TYPE_CHECKING:
-    from .runtime import Run
+    from ..say_a.runtime import Run
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,7 @@ def _gated_delta(
 
 def _linear_delta(q: Tensor, k: Tensor, v: Tensor, g: Tensor, beta: Tensor) -> Tensor:
     if q.is_cuda:
-        from .triton_delta import gated_delta, supported
+        from ..kernels.triton_delta import gated_delta, supported
 
         if supported(q, k, v, g, beta):
             return gated_delta(q, k, v, g, beta)
@@ -444,7 +445,7 @@ class BackboneSuffix(nn.Module):
 
     @classmethod
     def from_run(cls, run: "Run", device: str, first_layer: int) -> "BackboneSuffix":
-        from .fitq_weights import load_suffix
+        from ..kernels.fitq_weights import load_suffix
 
         model = json.loads((run.config.model_dir / "config.json").read_bytes())
         cfg = TextShape.from_config(model)

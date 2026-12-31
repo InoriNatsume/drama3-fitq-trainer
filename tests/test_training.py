@@ -10,25 +10,37 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
 import torch
-from safetensors.torch import load_file, save_file
 
-from drama_trainer.cache import batch, check_frames, extract
+from drama_trainer.backends.drama3 import (
+    Drama3Backend,
+    register_drama3_backend,
+    to_legacy_config,
+)
+from drama_trainer.backends.drama3.data.cache import batch, check_frames, extract
+from drama_trainer.backends.drama3.model.tower import ATTN, FFN, AudioTower, LoRA, Shape
+from drama_trainer.backends.drama3.say_a.runtime import Run, digest, signature
+from drama_trainer.backends.drama3.say_a.sampling import overlay
 from drama_trainer.cli import _latest_adapter, _status
-from drama_trainer.config import Config, ConfigError, Dataset
-from drama_trainer.runtime import Failure, Run, digest, signature
-from drama_trainer.sampling import overlay
-from drama_trainer.tower import ATTN, FFN, AudioTower, LoRA, Shape
-from drama_trainer.training import (
+from drama_trainer.config import (
+    AppConfig,
+    Config,
+    ConfigError,
+    Dataset,
+    Failure,
+    migrate_v1_dict,
+)
+from drama_trainer.core.loop import (
     Settings,
+    _identity,
     _prefetch,
     epoch_order,
     microbatch_size,
     order_for,
-    prepare_model,
     restore,
     save_checkpoint,
-    train,
+    train_run,
     update,
 )
 
@@ -93,6 +105,7 @@ def example(cfg: Shape, prompt: int, count: int) -> dict:
 
 class TrainingTests(unittest.TestCase):
     def setUp(self):
+        register_drama3_backend()
         torch.manual_seed(123)
         self.cfg = Shape(
             dim=16,
@@ -167,7 +180,7 @@ class TrainingTests(unittest.TestCase):
 
     def test_verified_batch_skips_only_frame_validation(self):
         expected = batch(self.rows, self.cfg, 12, "cpu")
-        with patch("drama_trainer.cache.check_frames") as check:
+        with patch("drama_trainer.backends.drama3.data.cache.check_frames") as check:
             actual = batch(self.rows, self.cfg, 12, "cpu", verify=False)
             check.assert_not_called()
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -210,18 +223,7 @@ class TrainingTests(unittest.TestCase):
         }
 
         def identity(**flags):
-            run = Mock()
-            run.config.sections = {"training": flags}
-            run.adapter_metadata.return_value = {"base": "test"}
-            with (
-                patch(
-                    "drama_trainer.training.cached_rows",
-                    return_value=([Path("row")], "data"),
-                ),
-                patch("drama_trainer.training.signature", wraps=signature) as sign,
-            ):
-                train(run, epochs=1, dry_run=True)
-            return signature(sign.call_args.args[0])
+            return _identity(Settings.read(flags, 1), {"base": "test"}, "data")
 
         expected = signature([legacy, {"base": "test"}, "data"])
         self.assertEqual(identity(), expected)
@@ -247,7 +249,7 @@ class TrainingTests(unittest.TestCase):
             return i
 
         with (
-            patch("drama_trainer.training.read", side_effect=load) as read,
+            patch("drama_trainer.core.loop.read", side_effect=load) as read,
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             batches = _prefetch(pool, paths, settings, lengths, 1, 5, 3)
@@ -258,7 +260,7 @@ class TrainingTests(unittest.TestCase):
 
     def test_prefetch_propagates_read_failure_at_its_step(self):
         with (
-            patch("drama_trainer.training.read", side_effect=[1, OSError("cache")]),
+            patch("drama_trainer.core.loop.read", side_effect=[1, OSError("cache")]),
             ThreadPoolExecutor(max_workers=1) as pool,
         ):
             batches = _prefetch(
@@ -276,7 +278,9 @@ class TrainingTests(unittest.TestCase):
             "torch.compile",
             side_effect=lambda fn, **kw: compile_fn(fn, backend="eager", **kw),
         ):
-            prepare_model(tower, replace(self.settings, compile_model=True))
+            Drama3Backend().prepare_model(
+                tower, AppConfig(kernel={"compile_model": True})
+            )
         self.assertEqual(list(tower.state_dict()), names)
         opt = self.settings.build_optimizer(tower.parameters())
         self.assertFalse(opt.defaults.get("fused"))
@@ -365,6 +369,9 @@ class TrainingTests(unittest.TestCase):
             self.assertTrue(torch.equal(tower.eval()(*args), new.eval()(*args)))
 
     def test_shard_adapter_and_overlay_round_trip(self):
+        pytest.importorskip("safetensors")
+        from safetensors.torch import load_file, save_file
+
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             shard = root / "base.safetensors"
@@ -421,48 +428,72 @@ class TrainingTests(unittest.TestCase):
             with self.assertRaises(Failure):
                 run.load_adapter(tower, adapter)
 
+    @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "Colab CUDA")
     def test_training_stop_and_resume_with_partial_batch(self):
+        self._check_stop_and_resume("cuda")
+
+    def test_training_stop_and_resume_cpu(self):
+        pytest.importorskip("safetensors")
+        self._check_stop_and_resume("cpu")
+
+    def _check_stop_and_resume(self, device):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            config = Config(
-                Dataset(root, root / "data.csv", "audio", "text"),
-                root,
-                root,
-                root / "run",
-                {
-                    "training": {
-                        "epochs": 1,
-                        "micro_batch_size": 2,
-                        "learning_rate": 0.01,
-                        "length_bucketing": True,
-                    },
-                    "logging": {"tensorboard": False},
-                    "gradient_capture": {
-                        "enabled": True,
-                        "windows": [[1, 2]],
-                        "dir": str(root),
-                    },
-                    "lora": {"rank": 2, "alpha": 4, "dropout": 0.0},
+            legacy = {
+                "schema_version": 1,
+                "training": {
+                    "output_dir": (root / "run").as_posix(),
+                    "epochs": 1,
+                    "micro_batch_size": 2,
+                    "learning_rate": 0.01,
+                    "length_bucketing": True,
                 },
+                "dataset": {"max_seq_len": 12},
+                "logging": {"tensorboard": False},
+                "gradient_capture": {
+                    "enabled": True,
+                    "windows": [[1, 2]],
+                    "dir": str(root),
+                },
+                "lora": {"rank": 2, "alpha": 4, "dropout": 0.0},
+            }
+            config = AppConfig.model_validate(migrate_v1_dict(legacy))
+            backend = Drama3Backend()
+            run = Run(
+                to_legacy_config(config),
+                root / "bridge",
+                12,
+                0,
+                self.cfg,
+                {},
+                [],
+                "base",
+                "test",
             )
-            run = Run(config, root / "bridge", 12, 0, self.cfg, {}, [], "base", "test")
             files = []
             for i, record in enumerate([*self.rows, self.rows[0]]):
                 path = root / f"{i}.pt"
                 torch.save(record, path)
                 files.append(path)
             with (
+                patch.object(Run, "open", return_value=run),
                 patch(
-                    "drama_trainer.training.cached_rows", return_value=(files, "rows")
+                    "drama_trainer.backends.drama3.data.cache.cached_rows",
+                    return_value=(files, "rows"),
                 ),
                 patch.object(
                     run, "tower", side_effect=lambda device: self.tower().to(device)
                 ),
             ):
-                partial = train(run, max_steps=1)
+                partial = train_run(backend, config, max_steps=1, device=device)
                 self.assertFalse(partial["complete"])
-                done = train(run, resume=Path(partial["checkpoint"]))
+                done = train_run(
+                    backend,
+                    config,
+                    resume_checkpoint=Path(partial["checkpoint"]),
+                    device=device,
+                )
                 self.assertEqual(done["step"], 2)
                 self.assertTrue(done["complete"])
                 captures = [
@@ -485,6 +516,7 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(order_for(2, 12, 42), order_for(2, 12, 42))
         self.assertEqual(sorted(order_for(2, 12, 42)), list(range(12)))
 
+    @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "Colab CUDA")
     def test_legacy_adamw_resume_moves_step_counters_to_cuda(self):
         model = torch.nn.Linear(2, 2).cuda()
@@ -503,6 +535,7 @@ class TrainingTests(unittest.TestCase):
                 all(state["step"].item() == 2 for state in opt.state.values())
             )
 
+    @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "Colab CUDA")
     def test_resume_next_update_including_dropout(self):
         tower = self.tower(0.15).cuda()

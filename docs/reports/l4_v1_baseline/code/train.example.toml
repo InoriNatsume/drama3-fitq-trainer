@@ -1,0 +1,72 @@
+# 경로 기준은 CLI 실행 시 작업 디렉터리.
+schema_version = 1
+
+[model]
+repo_id = "applepines/drama3-fitq2-4.00bpw"
+revision = "030845aefdd0ef177e9ae795d8111ed4403f477e"
+cache_dir = "./models"
+precision = "bf16"
+
+[dataset]
+audio_dir = "./data/wav"
+metadata = "./data/captions.csv"
+audio_column = "audio_file"
+text_column = "text"
+speaker = "0"
+style_caption = false
+deduplicate = false
+validation_fraction = 0.0
+max_seq_len = 1024
+
+[cache]
+dir = "./cache"
+reuse = true
+hidden_dtype = "bf16"
+
+[lora]
+target = "joint"
+backbone_suffix_layers = 8
+groups = ["backbone_attn", "backbone_shared_mlp", "tower_attn", "tower_mlp"]
+rank = 16
+alpha = 32
+dropout = 0.05
+
+[training]
+output_dir = "./runs/joint-8"
+epochs = 3
+micro_batch_size = 1
+gradient_accumulation = 1
+optimizer = "adamw"
+learning_rate = 4e-5
+weight_decay = 0.01
+scheduler = "cosine"
+warmup_steps = 50
+max_grad_norm = 1.0
+gradient_checkpointing = true
+seed = 42
+
+[logging]
+tensorboard = true
+jsonl = true
+every_steps = 10
+
+[checkpoint]
+save_every_steps = 500
+save_every_epoch = true
+save_optimizer = true
+
+[sampling]
+enabled = false
+every_steps = 500
+prompts = ["今日はいい天気ですね。", "오늘은 날씨가 좋네요."]
+seed = 42
+temperature = 0.8
+top_p = 0.8
+
+[huggingface]
+token_env = "HF_TOKEN"
+repo_id = ""
+visibility = "private"
+gated = "off"
+upload_checkpoint = false
+upload_final = false

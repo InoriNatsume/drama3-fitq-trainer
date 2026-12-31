@@ -1,0 +1,27 @@
+{
+  "python": "3.13.18",
+  "torch": "2.14.1+cu130",
+  "cuda": "13.0",
+  "gpu": "NVIDIA L4",
+  "sm": [
+    8,
+    9
+  ],
+  "triton": "3.8.0",
+  "triton_add": {
+    "ok": true,
+    "s": 2.425
+  },
+  "torch.nn.functional.grouped_mm": {
+    "ok": true,
+    "s": 0.164
+  },
+  "torch._grouped_mm": {
+    "ok": true,
+    "s": 0.001
+  },
+  "torch.compile": {
+    "ok": true,
+    "s": 7.12
+  }
+}

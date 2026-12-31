@@ -1,0 +1,6 @@
+packed16-short OK
+packed16-long OK
+packed16-check OK
+기준 반복 차이 1020
+후보 차이 1013
+검토할 항목 487

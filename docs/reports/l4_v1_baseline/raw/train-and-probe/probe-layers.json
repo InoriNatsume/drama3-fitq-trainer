@@ -1,0 +1,326 @@
+{
+  "1": {
+    "rows": [
+      424,
+      828
+    ],
+    "compact": {
+      "layers": [
+        {
+          "layer": 32,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 33,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 34,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 35,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 36,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 37,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 38,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 39,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        }
+      ],
+      "max_abs": 0.0
+    },
+    "late": {
+      "layers": [
+        {
+          "layer": 32,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 33,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 34,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 35,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 36,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 37,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 38,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 39,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        }
+      ],
+      "max_abs": 0.0
+    },
+    "layer32_frozen_diff": 0,
+    "layer32_frozen_max": 0.0
+  },
+  "2": {
+    "rows": [
+      567,
+      1256
+    ],
+    "compact": {
+      "layers": [
+        {
+          "layer": 32,
+          "input": 0,
+          "logits": 48120,
+          "ids": 51,
+          "set_changed_rows": 7,
+          "weight": 883,
+          "expert_out": 763696
+        },
+        {
+          "layer": 33,
+          "input": 603615,
+          "logits": 81235,
+          "ids": 122,
+          "set_changed_rows": 26,
+          "weight": 1523,
+          "expert_out": 1161202
+        },
+        {
+          "layer": 34,
+          "input": 866604,
+          "logits": 104215,
+          "ids": 280,
+          "set_changed_rows": 51,
+          "weight": 2180,
+          "expert_out": 1161186
+        },
+        {
+          "layer": 35,
+          "input": 948440,
+          "logits": 107863,
+          "ids": 398,
+          "set_changed_rows": 70,
+          "weight": 2703,
+          "expert_out": 1161210
+        },
+        {
+          "layer": 36,
+          "input": 971751,
+          "logits": 112719,
+          "ids": 421,
+          "set_changed_rows": 68,
+          "weight": 2610,
+          "expert_out": 1161202
+        },
+        {
+          "layer": 37,
+          "input": 985012,
+          "logits": 116349,
+          "ids": 458,
+          "set_changed_rows": 70,
+          "weight": 2779,
+          "expert_out": 1161210
+        },
+        {
+          "layer": 38,
+          "input": 1002599,
+          "logits": 116344,
+          "ids": 385,
+          "set_changed_rows": 69,
+          "weight": 2829,
+          "expert_out": 1160165
+        },
+        {
+          "layer": 39,
+          "input": 1012235,
+          "logits": 120032,
+          "ids": 351,
+          "set_changed_rows": 47,
+          "weight": 2904,
+          "expert_out": 1160607
+        }
+      ],
+      "max_abs": 1.34765625
+    },
+    "late": {
+      "layers": [
+        {
+          "layer": 32,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 33,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 34,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 35,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 36,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 37,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 38,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        },
+        {
+          "layer": 39,
+          "input": 0,
+          "logits": 0,
+          "ids": 0,
+          "set_changed_rows": 0,
+          "weight": 0,
+          "expert_out": 0
+        }
+      ],
+      "max_abs": 0.0
+    },
+    "layer32_frozen_diff": 0,
+    "layer32_frozen_max": 0.0
+  }
+}

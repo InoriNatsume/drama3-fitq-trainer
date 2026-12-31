@@ -1,0 +1,86 @@
+Say-A 4fe7f082d9929517850f0dc3c2096dbebb90ee26
+Copyright 2026 Say-A Contributors
+SPDX-License-Identifier: CC-BY-NC-SA-4.0
+Changes by Drama 3 FITQ Trainer: expose normalized full-sequence state,
+support a read-only BF16 overlay for sampling, and link the training bridge.
+
+diff --git a/native/fitq2/include/say_a/engine.h b/native/fitq2/include/say_a/engine.h
+--- a/native/fitq2/include/say_a/engine.h
++++ b/native/fitq2/include/say_a/engine.h
+@@ -99,7 +99,8 @@
+     TeacherEvalResult eval_teacher_forced(
+         const int64_t* full_frames,
+         int total_len,
+-        int prompt_len
++        int prompt_len,
++        bool capture_backbone_only = false
+     );
+ 
+     const Drama3Model& model() const noexcept { return *model_; }
+diff --git a/native/fitq2/src/engine_generate.cpp b/native/fitq2/src/engine_generate.cpp
+--- a/native/fitq2/src/engine_generate.cpp
++++ b/native/fitq2/src/engine_generate.cpp
+@@ -928,7 +928,8 @@
+ TeacherEvalResult Drama3Engine::eval_teacher_forced(
+     const int64_t* full_frames,
+     int total_len,
+-    int prompt_len
++    int prompt_len,
++    bool capture_backbone_only
+ ) {
+     if (!full_frames || prompt_len <= 0 || total_len <= prompt_len) {
+         throw std::runtime_error("eval_teacher_forced: invalid sequence lengths");
+@@ -983,6 +984,11 @@
+         ENG_CHECK_CUDA(stream_.synchronize());
+     }
+ 
++    if (capture_backbone_only) {
++        dev_to_f32_append(d_all_h.data(), static_cast<size_t>(run_len) * H, dtype_, out.hidden_gen);
++        return out;
++    }
++
+     // 2. Extract hidden_gen & c0_logits at positions `[prompt_len - 1 .. total_len - 2]` (n_gen rows)
+     const int gen_pos0 = prompt_len - 1;
+     const uint8_t* d_gen_h = static_cast<const uint8_t*>(d_all_h.data()) + static_cast<size_t>(gen_pos0) * H * 2;
+diff --git a/native/fitq2/src/manifest.cpp b/native/fitq2/src/manifest.cpp
+--- a/native/fitq2/src/manifest.cpp
++++ b/native/fitq2/src/manifest.cpp
+@@ -164,6 +164,8 @@
+ } // namespace
+ 
++thread_local const SafetensorsFile* trainer_overlay = nullptr;
++
+ struct Fitq2Checkpoint::State {
+     struct ShardSlot {
+         std::string filename;
+         uint64_t expected_bytes = 0; // 0 if absent in manifest
+@@ -437,6 +439,15 @@
+     if (pit == t.parts.end()) {
+         throw std::out_of_range("Manifest part '" + part_name + "' missing for tensor: " + tensor_name);
+     }
++    if (trainer_overlay && part_name == "data" && t.kind == "exact" &&
++        tensor_name.starts_with("audio_decoder_mtp") && trainer_overlay->has_tensor(tensor_name)) {
++        auto view = trainer_overlay->tensor(tensor_name);
++        auto base = s->open_shard(t.shard_idx)->tensor(pit->second);
++        if (view.dtype != "BF16" || base.dtype != view.dtype || view.nbytes != base.nbytes ||
++            view.shape != t.shape)
++            throw std::runtime_error("Invalid Audio Tower overlay");
++        return view;
++    }
+     return s->open_shard(t.shard_idx)->tensor(pit->second);
+ }
+ 
+diff --git a/native/fitq2/CMakeLists.txt b/native/fitq2/CMakeLists.txt
+--- a/native/fitq2/CMakeLists.txt
++++ b/native/fitq2/CMakeLists.txt
+@@ -297,6 +297,10 @@
+     endif()
+ endfunction()
+ 
++add_executable(drama_bridge trainer_bridge.cpp)
++target_link_libraries(drama_bridge PRIVATE fitq2_core)
++say_a_configure_gpu_target(drama_bridge)
++
+ if(SAY_A_BUILD_APP)
+ # Layer 4: CLI Executable
+ add_executable(say-a

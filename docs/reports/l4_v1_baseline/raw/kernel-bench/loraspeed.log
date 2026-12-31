@@ -1,0 +1,5 @@
+base {'prompt_id': 2, 'seconds': 4.365351473922902, 'generation_ms': 2175.89, 'decode_ms': 85.8846, 'ms_per_sec': 498.4455462516622}
+base {'prompt_id': 3, 'seconds': 3.5294331065759637, 'generation_ms': 1819.35, 'decode_ms': 69.1279, 'ms_per_sec': 515.4793829666941}
+adapter {'prompt_id': 2, 'seconds': 6.2693877551020405, 'generation_ms': 3083.73, 'decode_ms': 124.819, 'ms_per_sec': 491.87099609375}
+adapter {'prompt_id': 3, 'seconds': 4.2260317460317465, 'generation_ms': 2191.03, 'decode_ms': 84.1818, 'ms_per_sec': 518.4603740985577}
+finished

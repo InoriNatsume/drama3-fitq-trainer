@@ -1,0 +1,110 @@
+{
+  "mode": "longest",
+  "expert_mode": "packed64",
+  "model_optimizer_seconds": 3.278898737999043,
+  "profiled": false,
+  "dataset": "4864f8d8e633ec2e4da3c26f8889982929f1636b5699aa1d46f1ea9d4cd2c928",
+  "seed": 42,
+  "rows": [
+    1907,
+    1440,
+    1560,
+    2740,
+    1508,
+    1442,
+    1520,
+    1562
+  ],
+  "lengths": [
+    345,
+    335,
+    335,
+    335,
+    330,
+    327,
+    327,
+    327
+  ],
+  "cache_ids": [
+    "41f813a6cdc30eaf3e4268b39a7d81248432b6a1f9128474867facfaf46fd81f",
+    "7887354db32a97e349f7d6c2fb5229ff6a5008fe24f315c4f272f2316782c621",
+    "7887354db32a97e349f7d6c2fb5229ff6a5008fe24f315c4f272f2316782c621",
+    "ad8b700ba709828234c27f5fdf70b473fabcda78692d2fc269b76d59486b64f9",
+    "1cab54dc192c12468e85f249fc26eac761d7a8cecd6601638d7990637d1e55fd",
+    "d3145d8d0ce8407d9b6e1219c12ce0114cf5df28e97d200adfda3ec0d2095457",
+    "8de653c38bf1dfec5bfe8f18b1c1f5cb83d7872ee9c3d3200ba95a281dc8de0d",
+    "d3145d8d0ce8407d9b6e1219c12ce0114cf5df28e97d200adfda3ec0d2095457"
+  ],
+  "max_padded_tokens": 1536,
+  "checkpointing": true,
+  "rank": 16,
+  "batch": 8,
+  "accumulation": 1,
+  "max_length": 345,
+  "measurements": [
+    {
+      "step": 1,
+      "phase": "first",
+      "ms": 4091.1668640001153,
+      "rows_per_second": 1.9554323414171488,
+      "micro_batch": 4,
+      "micro_batches": [
+        4,
+        4
+      ],
+      "padding_rows": 39,
+      "peak_allocated": 8662645248,
+      "peak_reserved": 9017753600,
+      "device_used": 9279897600,
+      "allocated": 7411447808,
+      "reserved": 9017753600,
+      "lr": 8.000000000000001e-07,
+      "loss": 8.252075672149658
+    },
+    {
+      "step": 2,
+      "phase": "repeat",
+      "ms": 4098.806801999672,
+      "rows_per_second": 1.951787529018705,
+      "micro_batch": 4,
+      "micro_batches": [
+        4,
+        4
+      ],
+      "padding_rows": 39,
+      "peak_allocated": 8783485440,
+      "peak_reserved": 9017753600,
+      "device_used": 9279897600,
+      "allocated": 7411447808,
+      "reserved": 9017753600,
+      "lr": 1.6000000000000001e-06,
+      "loss": 8.249364376068115
+    },
+    {
+      "step": 3,
+      "phase": "repeat",
+      "ms": 4107.179691000056,
+      "rows_per_second": 1.9478086185345551,
+      "micro_batch": 4,
+      "micro_batches": [
+        4,
+        4
+      ],
+      "padding_rows": 39,
+      "peak_allocated": 8783485440,
+      "peak_reserved": 9017753600,
+      "device_used": 9279897600,
+      "allocated": 7411447808,
+      "reserved": 9017753600,
+      "lr": 2.4000000000000003e-06,
+      "loss": 8.249830484390259
+    }
+  ],
+  "source_hashes": {
+    "fitq_matmul.cu": "763e45f24949a66050d73df2d6d97b32cff3ddf355f1bd8db832fb992305250e",
+    "packed_cuda.py": "5c9485eb2a027e92e3804bcd67176faf38b2eed22196786c8b8d621e89c873f6",
+    "backbone.py": "c667b038f723ad5874000dd6303c478cc8e782b9326359e4f6f956afd0038ebd",
+    "fitq_weights.py": "d4eb4401a4241e9af3e27fbd8acd461acbc762bf1518f99e6cc08545dcdad7f0",
+    "experiments.py": "409933c6bae970640c6309074f6466f50292f0b4e6e9c65bf54dcc1505458cb2"
+  }
+}

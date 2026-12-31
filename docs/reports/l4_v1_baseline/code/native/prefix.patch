@@ -1,0 +1,43 @@
+Say-A 4fe7f082d9929517850f0dc3c2096dbebb90ee26
+Copyright 2026 Say-A Contributors
+SPDX-License-Identifier: CC-BY-NC-SA-4.0
+Changes by Drama 3 FITQ Trainer: return pre-normalization state after block 31.
+
+--- a/native/fitq2/src/engine_blocks.cpp
++++ b/native/fitq2/src/engine_blocks.cpp
+@@ -5,6 +5,8 @@
+ 
+ namespace say_a::fitq2 {
+ using namespace engine_detail;
++
++thread_local bool trainer_prefix32 = false;
+ 
+ // ===========================================================================
+ // Backbone Layer Execution (DeltaNet + FullAttn + MoE)
+@@ -191,6 +193,7 @@
+     const size_t total_elems = static_cast<size_t>(M) * H;
+ 
+     for (int li = 0; li < tc.num_hidden_layers; ++li) {
++        if (trainer_prefix32 && li == 32) break;
+         const auto& layer = model_->layers[li];
+         int slot = layer_cache_slot_[li];
+         const bool allow_fuse = model_->plan.allow_fusion;
+--- a/native/fitq2/src/engine_generate.cpp
++++ b/native/fitq2/src/engine_generate.cpp
+@@ -979,6 +979,16 @@
+             cfg.semantic_start_token_id, cfg.semantic_end_token_id, dtype_, s));
+ 
+         run_backbone_layers(d_x_buf_.data(), len, p0, false, s);
++        extern thread_local bool trainer_prefix32;
++        if (trainer_prefix32) {
++            if (!capture_backbone_only || tc.num_hidden_layers != 40)
++                throw std::runtime_error("Invalid prefix extraction");
++            ENG_CHECK_CUDA(cudaMemcpyAsync(static_cast<uint8_t*>(d_all_h.data()) +
++                static_cast<size_t>(p0) * H * 2, d_x_buf_.data(),
++                static_cast<size_t>(len) * H * 2, cudaMemcpyDeviceToDevice, s));
++            ENG_CHECK_CUDA(stream_.synchronize());
++            continue;
++        }
+         ENG_CHECK_CUDA(ops_rmsnorm(
+             d_x_buf_.data(), model_->final_norm_w.data(),
+             static_cast<uint8_t*>(d_all_h.data()) + static_cast<size_t>(p0) * H * 2,

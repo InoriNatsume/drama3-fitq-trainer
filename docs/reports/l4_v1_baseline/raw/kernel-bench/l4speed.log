@@ -1,0 +1,13 @@
+start 3.13.18 (main, Oct 26 2026, 15:28:15) [GCC 13.3.0] 2.14.1+cu130 NVIDIA L4
+verified
+running packed16-mixed
+packed16-mixed [(3116.3, 7.644), (2264.11, 7.759), (2256.72, 7.759)]
+running packed16-longest
+packed16-longest [(4075.27, 8.068), (4080.5, 8.18), (4087.28, 8.18)]
+running packed64-mixed
+packed64-mixed [(2387.5, 7.646), (2366.48, 7.761), (2382.65, 7.761)]
+running packed64-longest
+packed64-longest [(4091.17, 8.068), (4098.81, 8.18), (4107.18, 8.18)]
+running packed64-longest-no-ckpt
+packed64-longest-no-ckpt [(2809.72, 19.172)]
+finished

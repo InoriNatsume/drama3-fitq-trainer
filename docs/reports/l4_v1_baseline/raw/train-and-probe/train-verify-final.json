@@ -1,0 +1,26 @@
+{
+  "run_id": "93755c53c05440cb",
+  "mode": "compact",
+  "files": {
+    "adapter-000000485.safetensors": {
+      "bytes": 60521384,
+      "sha256": "995bd899f1932a836788a377e504190188a88218af44ea6f42751d91d3cafd92"
+    },
+    "step-000000485.pt": {
+      "bytes": 181885149,
+      "sha256": "6bebfea31a242d9643f1bfccc958d649afe391edf279d08297145ba6953842af"
+    }
+  },
+  "tensors": 334,
+  "nonzero_b": 167,
+  "loss_first50": 9.2851429605484,
+  "loss_last50": 8.361070160865784,
+  "saved_steps": [
+    100,
+    200,
+    300,
+    400,
+    485
+  ],
+  "frames": 312616
+}

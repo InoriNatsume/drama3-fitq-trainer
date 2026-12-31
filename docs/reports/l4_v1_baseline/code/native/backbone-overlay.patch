@@ -1,0 +1,149 @@
+Say-A 4fe7f082d9929517850f0dc3c2096dbebb90ee26
+Copyright 2026 Say-A Contributors
+SPDX-License-Identifier: CC-BY-NC-SA-4.0
+Changes by Drama 3 FITQ Trainer: apply backbone suffix LoRA as a BF16
+residual on top of the unchanged quantized projections.
+
+diff --git a/native/fitq2/include/say_a/model.h b/native/fitq2/include/say_a/model.h
+--- a/native/fitq2/include/say_a/model.h
++++ b/native/fitq2/include/say_a/model.h
+@@ -69,6 +69,11 @@
+     DeviceBuffer s_row_unit; // [N] fp32 (Packed only: s_row * unit)
+     std::shared_ptr<DeviceBuffer> signs_in; // shared [K] int8
+     DeviceBuffer signs_out;  // [N] int8
++
++    DeviceBuffer lora_a, lora_b; // BF16 [rank,K] and [N,rank], B includes alpha/rank.
++    int lora_rank = 0;
++    cudaError_t forward_base(const void* x, void* y, int M, int dtype,
++                             LinearScratch& scratch, cudaStream_t stream) const;
+ 
+     bool valid() const noexcept { return kind != LinearKind::None; }
+     const void* cpu_weight_data() const noexcept {
+diff --git a/native/fitq2/src/model_loader.cpp b/native/fitq2/src/model_loader.cpp
+--- a/native/fitq2/src/model_loader.cpp
++++ b/native/fitq2/src/model_loader.cpp
+@@ -19,6 +19,8 @@
+ #include <unordered_map>
+ 
+ namespace say_a::fitq2 {
++extern thread_local const SafetensorsFile* trainer_overlay;
++thread_local int trainer_lora_loaded = 0;
+ namespace {
+ 
+ #define MODEL_CHECK_CUDA(expr)                                                            \
+@@ -321,6 +323,20 @@
+     return buf;
+ }
+ 
++// Return false for the unchanged base path, including Audio Tower-only adapters.
++bool trainer_pair(const std::string& name) {
++    constexpr const char prefix[] = "model.language_model.layers.";
++    if (!trainer_overlay || !name.starts_with(prefix)) return false;
++    const bool a = trainer_overlay->has_tensor(name + ".lora_A");
++    const bool b = trainer_overlay->has_tensor(name + ".lora_B");
++    if (a != b) throw std::runtime_error(name + ": incomplete LoRA pair");
++    if (!a) return false;
++    const int layer = std::stoi(name.substr(sizeof(prefix) - 1));
++    if (layer < 32 || layer >= 40)
++        throw std::runtime_error(name + ": expected LoRA in backbone layers 32..39");
++    return true;
++}
++
+ Fitq2LinearOp load_single_linear_op(
+     const Fitq2Checkpoint& ckpt,
+     const std::string& name,
+@@ -339,6 +355,20 @@
+     op.rot_in = ent.rot_in;
+     op.rot_out = ent.rot_out;
+     op.unit = static_cast<float>(ent.unit);
++
++    if (trainer_pair(name)) {
++        const auto a = trainer_overlay->tensor(name + ".lora_A");
++        const auto b = trainer_overlay->tensor(name + ".lora_B");
++        if (compute_dtype != DTYPE_BF16 || a.dtype != "BF16" || b.dtype != "BF16" ||
++            a.shape.size() != 2 || b.shape.size() != 2 || a.shape[0] <= 0 ||
++            a.shape[0] > std::min(op.K, op.N) || a.shape[1] != op.K ||
++            b.shape[0] != op.N || b.shape[1] != a.shape[0])
++            throw std::runtime_error(name + ": incompatible BF16 LoRA factors");
++        op.lora_rank = static_cast<int>(a.shape[0]);
++        copy_h2d(op.lora_a, a.data, a.nbytes);
++        copy_h2d(op.lora_b, b.data, b.nbytes);
++        ++trainer_lora_loaded;
++    }
+ 
+     if (ent.kind == "plain8") {
+         op.kind = LinearKind::Plain8;
+@@ -770,6 +800,33 @@
+ }
+ 
+ cudaError_t Fitq2LinearOp::forward(
++    const void* x, void* y, int M, int dtype, LinearScratch& scratch, cudaStream_t stream
++) const {
++    if (lora_rank == 0 || M == 0) return forward_base(x, y, M, dtype, scratch, stream);
++    if (M < 0 || !x || !y || x == y || dtype != DTYPE_BF16) return cudaErrorInvalidValue;
++    const size_t ax_bytes = static_cast<size_t>(M) * lora_rank * sizeof(uint16_t);
++    const size_t dy_bytes = static_cast<size_t>(M) * N * sizeof(uint16_t);
++    void* ax = scratch.x_hat.data();
++    void* dy = scratch.y_tilde.data();
++    if (ax_bytes > scratch.x_hat.size() || dy_bytes > scratch.y_tilde.size()) {
++        // The M=1 shared-expert stream has only split-K scratch. Reuse it
++        // after the base kernel on the same stream, including CUDA Graphs.
++        const size_t offset = (ax_bytes + 255u) & ~size_t(255u);
++        if (offset > scratch.splitk.size() || dy_bytes > scratch.splitk.size() - offset)
++            return cudaErrorMemoryAllocation;
++        ax = scratch.splitk.data();
++        dy = static_cast<uint8_t*>(ax) + offset;
++    }
++    cudaError_t e = forward_base(x, y, M, dtype, scratch, stream);
++    if (e != cudaSuccess) return e;
++    e = ops_dense_linear(x, lora_a.data(), nullptr, ax, M, lora_rank, K, dtype, dtype, stream);
++    if (e != cudaSuccess) return e;
++    e = ops_dense_linear(ax, lora_b.data(), nullptr, dy, M, N, lora_rank, dtype, dtype, stream);
++    if (e != cudaSuccess) return e;
++    return ops_residual_add(y, dy, y, static_cast<size_t>(M) * N, dtype, stream);
++}
++
++cudaError_t Fitq2LinearOp::forward_base(
+     const void* x,
+     void* y,
+     int M,
+@@ -922,6 +979,7 @@
+     const PlanRequest& plan_req,
+     LoadProgressFn progress
+ ) {
++    trainer_lora_loaded = 0;
+     auto model = std::make_unique<Drama3Model>();
+     {
+         Drama3Config cfg = Drama3Config::load_from_file(ckpt_dir / "config.json");
+@@ -1259,7 +1317,8 @@
+             std::string qkv_tn = p + ".linear_attn.in_proj_qkv.weight";
+             std::string z_tn = p + ".linear_attn.in_proj_z.weight";
+             std::string o_tn = p + ".linear_attn.out_proj.weight";
+-            la.fused_qkvz = lp_plan.fuse_qkv_or_qkvz;
++            la.fused_qkvz = lp_plan.fuse_qkv_or_qkvz &&
++                            !trainer_pair(qkv_tn) && !trainer_pair(z_tn);
+             if (la.fused_qkvz) {
+                 la.combined_qkvz = load_fused_linear_op(ckpt, {qkv_tn, z_tn}, sign_cache, off_core, &pinned_offload_rem);
+             } else {
+@@ -1279,7 +1338,8 @@
+             std::string k_tn = p + ".self_attn.k_proj.weight";
+             std::string v_tn = p + ".self_attn.v_proj.weight";
+             std::string o_tn = p + ".self_attn.o_proj.weight";
+-            sa.fused_qkv = lp_plan.fuse_qkv_or_qkvz;
++            sa.fused_qkv = lp_plan.fuse_qkv_or_qkvz &&
++                           !trainer_pair(q_tn) && !trainer_pair(k_tn) && !trainer_pair(v_tn);
+             if (sa.fused_qkv) {
+                 sa.combined_qkv = load_fused_linear_op(ckpt, {q_tn, k_tn, v_tn}, sign_cache, off_core, &pinned_offload_rem);
+             } else {
+@@ -1309,6 +1369,11 @@
+         std::string sh_g = p + ".mlp.shared_expert.gate_proj.weight";
+         std::string sh_u = p + ".mlp.shared_expert.up_proj.weight";
+         std::string sh_d = p + ".mlp.shared_expert.down_proj.weight";
++        if (trainer_pair(sh_g) || trainer_pair(sh_u)) {
++            // The rotated activation shortcut skips forward() entirely.
++            moe.fused_sh_gu = false;
++            moe.sh_reuses_moe_a8 = false;
++        }
+         if (moe.fused_sh_gu) {
+             moe.sh_gu = load_fused_linear_op(ckpt, {sh_g, sh_u}, sign_cache, off_core, &pinned_offload_rem);
+         } else {

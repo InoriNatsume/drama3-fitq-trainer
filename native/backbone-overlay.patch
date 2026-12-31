@@ -1,0 +1,381 @@
+Say-A 4fe7f082d9929517850f0dc3c2096dbebb90ee26
+Copyright 2026 Say-A Contributors
+SPDX-License-Identifier: CC-BY-NC-SA-4.0
+Changes by Drama 3 FITQ Trainer: preserve fused A8 projections and accumulate BF16 LoRA spans in place.
+
+diff --git a/native/fitq2/include/say_a/model.h b/native/fitq2/include/say_a/model.h
+--- a/native/fitq2/include/say_a/model.h
++++ b/native/fitq2/include/say_a/model.h
+@@ -70,6 +70,13 @@
+     std::shared_ptr<DeviceBuffer> signs_in; // shared [K] int8
+     DeviceBuffer signs_out;  // [N] int8
+ 
++    // One entry per adapted output span, in the base projection's column order.
++    struct LoraSlice {
++        DeviceBuffer a, b;  // BF16 [rank,K], [width,rank], B includes alpha/rank
++        int first, width, rank;
++    };
++    std::vector<LoraSlice> lora;
++
+     bool valid() const noexcept { return kind != LinearKind::None; }
+     const void* cpu_weight_data() const noexcept {
+         return cpu_weight_pinned.data() ? cpu_weight_pinned.data() : cpu_weight_bytes.data();
+@@ -97,8 +104,17 @@
+         int M,
+         int dtype,
+         LinearScratch& scratch,
+-        cudaStream_t stream = nullptr
++        cudaStream_t stream = nullptr,
++        const void* x = nullptr  // normalized BF16 input when LoRA is present
+     ) const;
++
++private:
++    cudaError_t forward_base(const void* x, void* y, int M, int dtype,
++                             LinearScratch& scratch, cudaStream_t stream) const;
++    cudaError_t forward_a8_base(const int8_t* a_q, const float* a_scale, const int32_t* a_sum,
++                                void* y, int M, int dtype, LinearScratch& scratch, cudaStream_t stream) const;
++    cudaError_t add_lora(const void* x, void* y, int M, int dtype,
++                         LinearScratch& scratch, cudaStream_t stream) const;
+ };
+ 
+ struct DeltaNetLayerWeights {
+diff --git a/native/fitq2/include/say_a/ops.h b/native/fitq2/include/say_a/ops.h
+--- a/native/fitq2/include/say_a/ops.h
++++ b/native/fitq2/include/say_a/ops.h
+@@ -29,6 +29,10 @@
+     int out_dtype,      // DTYPE_BF16 | DTYPE_FP16 | DTYPE_FP32
+     cudaStream_t stream = nullptr
+ );
++
++// BF16 LoRA on one output span. Y points at the first adapted column.
++cudaError_t ops_lora_add(const void* x, const void* a, const void* b, void* ax, void* y,
++                         int M, int width, int stride, int K, int rank, cudaStream_t stream);
+ 
+ // ---------------------------------------------------------------------------
+ // Normalization & Elementwise Ops
+diff --git a/native/fitq2/src/model_loader.cpp b/native/fitq2/src/model_loader.cpp
+--- a/native/fitq2/src/model_loader.cpp
++++ b/native/fitq2/src/model_loader.cpp
+@@ -19,6 +19,8 @@
+ #include <unordered_map>
+ 
+ namespace say_a::fitq2 {
++extern thread_local const SafetensorsFile* trainer_overlay;
++thread_local int trainer_lora_loaded = 0;
+ namespace {
+ 
+ #define MODEL_CHECK_CUDA(expr)                                                            \
+@@ -321,6 +323,33 @@
+     return buf;
+ }
+ 
++void load_lora(Fitq2LinearOp& op, const std::string& name, int first, int width, int dtype) {
++    constexpr const char prefix[] = "model.language_model.layers.";
++    if (!trainer_overlay || !name.starts_with(prefix)) return;
++    const bool has_a = trainer_overlay->has_tensor(name + ".lora_A");
++    const bool has_b = trainer_overlay->has_tensor(name + ".lora_B");
++    if (has_a != has_b) throw std::runtime_error(name + ": incomplete LoRA pair");
++    if (!has_a) return;
++    const int layer = std::stoi(name.substr(sizeof(prefix) - 1));
++    if (layer < 32 || layer >= 40)
++        throw std::runtime_error(name + ": expected LoRA in backbone layers 32..39");
++    const auto a = trainer_overlay->tensor(name + ".lora_A");
++    const auto b = trainer_overlay->tensor(name + ".lora_B");
++    if (dtype != DTYPE_BF16 || a.dtype != "BF16" || b.dtype != "BF16" ||
++        first < 0 || width <= 0 || first > op.N - width ||
++        a.shape.size() != 2 || b.shape.size() != 2 || a.shape[0] <= 0 ||
++        a.shape[0] > std::min(op.K, width) || a.shape[1] != op.K ||
++        b.shape[0] != width || b.shape[1] != a.shape[0])
++        throw std::runtime_error(name + ": incompatible BF16 LoRA factors");
++    auto& slice = op.lora.emplace_back();
++    slice.first = first;
++    slice.width = width;
++    slice.rank = static_cast<int>(a.shape[0]);
++    copy_h2d(slice.a, a.data, a.nbytes);
++    copy_h2d(slice.b, b.data, b.nbytes);
++    ++trainer_lora_loaded;
++}
++
+ Fitq2LinearOp load_single_linear_op(
+     const Fitq2Checkpoint& ckpt,
+     const std::string& name,
+@@ -339,6 +368,7 @@
+     op.rot_in = ent.rot_in;
+     op.rot_out = ent.rot_out;
+     op.unit = static_cast<float>(ent.unit);
++    load_lora(op, name, 0, op.N, compute_dtype);
+ 
+     if (ent.kind == "plain8") {
+         op.kind = LinearKind::Plain8;
+@@ -422,6 +452,7 @@
+ Fitq2LinearOp load_fused_linear_op(
+     const Fitq2Checkpoint& ckpt,
+     const std::vector<std::string>& names,
++    int compute_dtype,
+     SignCache& sign_cache,
+     bool offload = false,
+     uint64_t* pinned_budget = nullptr
+@@ -439,6 +470,14 @@
+     int total_N = 0;
+     for (const auto& n : names) total_N += static_cast<int>(ckpt.entry(n).shape[0]);
+     op.N = total_N;
++    if (trainer_overlay) {
++        int first = 0;
++        for (const auto& name : names) {
++            const int width = static_cast<int>(ckpt.entry(name).shape[0]);
++            load_lora(op, name, first, width, compute_dtype);
++            first += width;
++        }
++    }
+ 
+     std::vector<float> sr_cat;
+     sr_cat.reserve(total_N);
+@@ -544,7 +583,7 @@
+         throw std::runtime_error(w1_key + "/" + w3_key + ": tower W1/W3 shape disagrees with config.json");
+     }
+     if (can_fuse_manifest_linears(ckpt, {w1_key, w3_key})) {
+-        return load_fused_linear_op(ckpt, {w1_key, w3_key}, sign_cache, offload, pinned_budget);
++        return load_fused_linear_op(ckpt, {w1_key, w3_key}, compute_dtype, sign_cache, offload, pinned_budget);
+     }
+     Fitq2LinearOp op;
+     int N1 = expected_inter;
+@@ -693,7 +732,34 @@
+     return cudaMemcpyAsync(w_stage.data(), src, nbytes, cudaMemcpyHostToDevice, stream);
+ }
+ 
++cudaError_t Fitq2LinearOp::add_lora(
++    const void* x, void* y, int M, int dtype, LinearScratch& scratch, cudaStream_t stream
++) const {
++    if (lora.empty() || M == 0) return cudaSuccess;
++    if (!x || !y || x == y || M < 0 || dtype != DTYPE_BF16) return cudaErrorInvalidValue;
++    // The base and each preceding slice have finished using this stream's scratch
++    // before the next A product. The shared-expert decode stream has only splitk.
++    for (const auto& slice : lora) {
++        const size_t bytes = static_cast<size_t>(M) * slice.rank * sizeof(uint16_t);
++        auto& ax = bytes <= scratch.x_hat.size() ? scratch.x_hat : scratch.splitk;
++        if (bytes > ax.size()) return cudaErrorMemoryAllocation;
++        auto* dst = static_cast<uint16_t*>(y) + slice.first;
++        cudaError_t e = ops_lora_add(x, slice.a.data(), slice.b.data(), ax.data(), dst,
++                                     M, slice.width, N, K, slice.rank, stream);
++        if (e != cudaSuccess) return e;
++    }
++    return cudaSuccess;
++}
++
+ cudaError_t Fitq2LinearOp::forward_from_a8(
++    const int8_t* a_q, const float* a_scale, const int32_t* a_sum, void* y,
++    int M, int dtype, LinearScratch& scratch, cudaStream_t stream, const void* x
++) const {
++    cudaError_t e = forward_a8_base(a_q, a_scale, a_sum, y, M, dtype, scratch, stream);
++    return e == cudaSuccess ? add_lora(x, y, M, dtype, scratch, stream) : e;
++}
++
++cudaError_t Fitq2LinearOp::forward_a8_base(
+     const int8_t* a_q,
+     const float* a_scale,
+     const int32_t* a_sum,
+@@ -770,6 +836,13 @@
+ }
+ 
+ cudaError_t Fitq2LinearOp::forward(
++    const void* x, void* y, int M, int dtype, LinearScratch& scratch, cudaStream_t stream
++) const {
++    cudaError_t e = forward_base(x, y, M, dtype, scratch, stream);
++    return e == cudaSuccess ? add_lora(x, y, M, dtype, scratch, stream) : e;
++}
++
++cudaError_t Fitq2LinearOp::forward_base(
+     const void* x,
+     void* y,
+     int M,
+@@ -827,7 +900,7 @@
+                 scratch.a_q.as<int8_t>(), scratch.a_scale.as<float>(), scratch.a_sum.as<int32_t>(),
+                 M, K, dtype, 0, stream);
+             if (e != cudaSuccess) return e;
+-            return forward_from_a8(
++            return forward_a8_base(
+                 scratch.a_q.as<int8_t>(), scratch.a_scale.as<float>(), scratch.a_sum.as<int32_t>(),
+                 y, M, dtype, scratch, stream);
+         }
+@@ -922,6 +995,7 @@
+     const PlanRequest& plan_req,
+     LoadProgressFn progress
+ ) {
++    trainer_lora_loaded = 0;
+     auto model = std::make_unique<Drama3Model>();
+     {
+         Drama3Config cfg = Drama3Config::load_from_file(ckpt_dir / "config.json");
+@@ -1261,7 +1335,7 @@
+             std::string o_tn = p + ".linear_attn.out_proj.weight";
+             la.fused_qkvz = lp_plan.fuse_qkv_or_qkvz;
+             if (la.fused_qkvz) {
+-                la.combined_qkvz = load_fused_linear_op(ckpt, {qkv_tn, z_tn}, sign_cache, off_core, &pinned_offload_rem);
++                la.combined_qkvz = load_fused_linear_op(ckpt, {qkv_tn, z_tn}, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+             } else {
+                 la.in_proj_qkv = load_single_linear_op(ckpt, qkv_tn, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+                 la.in_proj_z = load_single_linear_op(ckpt, z_tn, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+@@ -1281,7 +1355,7 @@
+             std::string o_tn = p + ".self_attn.o_proj.weight";
+             sa.fused_qkv = lp_plan.fuse_qkv_or_qkvz;
+             if (sa.fused_qkv) {
+-                sa.combined_qkv = load_fused_linear_op(ckpt, {q_tn, k_tn, v_tn}, sign_cache, off_core, &pinned_offload_rem);
++                sa.combined_qkv = load_fused_linear_op(ckpt, {q_tn, k_tn, v_tn}, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+             } else {
+                 sa.q_proj = load_single_linear_op(ckpt, q_tn, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+                 sa.k_proj = load_single_linear_op(ckpt, k_tn, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+@@ -1310,7 +1384,7 @@
+         std::string sh_u = p + ".mlp.shared_expert.up_proj.weight";
+         std::string sh_d = p + ".mlp.shared_expert.down_proj.weight";
+         if (moe.fused_sh_gu) {
+-            moe.sh_gu = load_fused_linear_op(ckpt, {sh_g, sh_u}, sign_cache, off_core, &pinned_offload_rem);
++            moe.sh_gu = load_fused_linear_op(ckpt, {sh_g, sh_u}, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+         } else {
+             moe.sh_g = load_single_linear_op(ckpt, sh_g, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+             moe.sh_u = load_single_linear_op(ckpt, sh_u, model->dtype, sign_cache, off_core, &pinned_offload_rem);
+diff --git a/native/fitq2/src/engine_blocks.cpp b/native/fitq2/src/engine_blocks.cpp
+--- a/native/fitq2/src/engine_blocks.cpp
++++ b/native/fitq2/src/engine_blocks.cpp
+@@ -63,7 +63,7 @@
+         if (have_qkvz_a8) {
+             ENG_CHECK_CUDA(la.combined_qkvz.forward_from_a8(
+                 lin_scratch_.a_q.as<int8_t>(), lin_scratch_.a_scale.as<float>(), lin_scratch_.a_sum.as<int32_t>(),
+-                d_qkvz_.data(), M, dtype_, lin_scratch_, stream));
++                d_qkvz_.data(), M, dtype_, lin_scratch_, stream, d_h));
+         } else {
+             ENG_CHECK_CUDA(la.combined_qkvz.forward(d_h, d_qkvz_.data(), M, dtype_, lin_scratch_, stream));
+         }
+@@ -139,7 +139,7 @@
+         if (have_qkv_a8) {
+             ENG_CHECK_CUDA(sa.combined_qkv.forward_from_a8(
+                 lin_scratch_.a_q.as<int8_t>(), lin_scratch_.a_scale.as<float>(), lin_scratch_.a_sum.as<int32_t>(),
+-                d_qkvz_.data(), M, dtype_, lin_scratch_, stream));
++                d_qkvz_.data(), M, dtype_, lin_scratch_, stream, d_h));
+         } else {
+             ENG_CHECK_CUDA(sa.combined_qkv.forward(d_h, d_qkvz_.data(), M, dtype_, lin_scratch_, stream));
+         }
+@@ -223,10 +223,9 @@
+                 layer.attn.combined_qkv.signs_in != nullptr &&
+                 (H % 128) == 0;
+             if (fuse_sa) {
+-                // FullAttn consumes ONLY the rotated A8 input -> y_opt=nullptr skips HBM write of d_h_buf_!
+                 ENG_CHECK_CUDA(fitq2_rmsnorm_rot_a8_block128(
+                     d_x, layer.input_ln_w.data(), layer.attn.combined_qkv.signs_in->as<int8_t>(),
+-                    nullptr,
++                    layer.attn.combined_qkv.lora.empty() ? nullptr : d_h_buf_.data(),
+                     lin_scratch_.a_q.as<int8_t>(), lin_scratch_.a_scale.as<float>(), lin_scratch_.a_sum.as<int32_t>(),
+                     M, H, tc.rms_norm_eps, 1, dtype_, stream));
+             } else {
+diff --git a/native/fitq2/src/engine_generate.cpp b/native/fitq2/src/engine_generate.cpp
+--- a/native/fitq2/src/engine_generate.cpp
++++ b/native/fitq2/src/engine_generate.cpp
+@@ -136,7 +136,7 @@
+         if (fuse_sa) {
+             ENG_CHECK_CUDA(fitq2_rmsnorm_rot_a8_block128(
+                 d_x_buf_.data(), layer.input_ln_w.data(), layer.attn.combined_qkv.signs_in->as<int8_t>(),
+-                nullptr,
++                layer.attn.combined_qkv.lora.empty() ? nullptr : d_h_buf_.data(),
+                 lin_scratch_.a_q.as<int8_t>(), lin_scratch_.a_scale.as<float>(), lin_scratch_.a_sum.as<int32_t>(),
+                 1, H, tc.rms_norm_eps, 1, dtype_, stream));
+         } else {
+diff --git a/native/fitq2/src/engine_moe.cpp b/native/fitq2/src/engine_moe.cpp
+--- a/native/fitq2/src/engine_moe.cpp
++++ b/native/fitq2/src/engine_moe.cpp
+@@ -22,7 +22,7 @@
+         if (moe.sh_reuses_moe_a8 && have_shared_a8) {
+             ENG_CHECK_CUDA(moe.sh_gu.forward_from_a8(
+                 d_moe_x_aq_.as<int8_t>(), d_moe_x_sc_.as<float>(), d_moe_x_sum_.as<int32_t>(),
+-                d_sh_gu_.data(), M, dtype_, scratch, stream));
++                d_sh_gu_.data(), M, dtype_, scratch, stream, d_h));
+         } else {
+             ENG_CHECK_CUDA(moe.sh_gu.forward(d_h, d_sh_gu_.data(), M, dtype_, scratch, stream));
+         }
+@@ -33,10 +33,10 @@
+         if (moe.sh_reuses_moe_a8 && have_shared_a8) {
+             ENG_CHECK_CUDA(moe.sh_g.forward_from_a8(
+                 d_moe_x_aq_.as<int8_t>(), d_moe_x_sc_.as<float>(), d_moe_x_sum_.as<int32_t>(),
+-                sh_g_dst, M, dtype_, scratch, stream));
++                sh_g_dst, M, dtype_, scratch, stream, d_h));
+             ENG_CHECK_CUDA(moe.sh_u.forward_from_a8(
+                 d_moe_x_aq_.as<int8_t>(), d_moe_x_sc_.as<float>(), d_moe_x_sum_.as<int32_t>(),
+-                sh_u_dst, M, dtype_, scratch, stream));
++                sh_u_dst, M, dtype_, scratch, stream, d_h));
+         } else {
+             ENG_CHECK_CUDA(moe.sh_g.forward(d_h, sh_g_dst, M, dtype_, scratch, stream));
+             ENG_CHECK_CUDA(moe.sh_u.forward(d_h, sh_u_dst, M, dtype_, scratch, stream));
+diff --git a/native/fitq2/cuda/ops_gemm.cu b/native/fitq2/cuda/ops_gemm.cu
+--- a/native/fitq2/cuda/ops_gemm.cu
++++ b/native/fitq2/cuda/ops_gemm.cu
+@@ -527,7 +527,73 @@
+     return cudaSuccess;
+ }
+ 
++// Two lanes per rank-16 output, matching the two uint4 partials of dense GEMV.
++// For other ranks use a full 8-lane reduction with no alignment requirement.
++template<bool Rank16>
++__global__ void lora_b_add_kernel(
++    const __nv_bfloat16* __restrict__ ax, const __nv_bfloat16* __restrict__ b,
++    __nv_bfloat16* __restrict__ y, int width, int stride, int rank
++) {
++    constexpr int lanes = Rank16 ? 2 : 8;
++    const int n = (blockIdx.x * blockDim.x + threadIdx.x) / lanes;
++    const int lane = threadIdx.x % lanes;
++    const size_t m = blockIdx.y;
++    float sum = 0.0f;
++    if (n < width) {
++        if constexpr (Rank16) {
++            const uint4 xa = reinterpret_cast<const uint4*>(ax)[2 * m + lane];
++            const uint4 wb = reinterpret_cast<const uint4*>(b)[2 * n + lane];
++            const auto* ap = reinterpret_cast<const __nv_bfloat16*>(&xa);
++            const auto* bp = reinterpret_cast<const __nv_bfloat16*>(&wb);
++            #pragma unroll
++            for (int i = 0; i < 8; ++i)
++                sum = fmaf(load_f32(ap + i), load_f32(bp + i), sum);
++        } else {
++            for (int i = lane; i < rank; i += lanes)
++                sum = fmaf(load_f32(ax + m * rank + i),
++                           load_f32(b + static_cast<size_t>(n) * rank + i), sum);
++        }
++    }
++    // Keep all lanes active for the shuffle, even in the final partial warp.
++    if constexpr (Rank16) sum += gpu_shfl_xor_8(sum, 1);
++    else sum = subwarp8_reduce_sum(sum);
++    if (lane == 0 && n < width) {
++        auto* dst = y + m * stride + n;
++        // Preserve the old BF16 rounding boundary without materializing M x N.
++        store_f32(dst, load_f32(dst) + __bfloat162float(__float2bfloat16(sum)));
++    }
++}
++
+ } // namespace
++
++cudaError_t ops_lora_add(const void* x, const void* a, const void* b, void* ax, void* y,
++                         int M, int width, int stride, int K, int rank, cudaStream_t stream) {
++    using BF = __nv_bfloat16;
++    if (M < 1 || M > 65535 || width < 1 || width > stride || K < 1 || rank < 1 ||
++        !x || !a || !b || !ax || !y) return cudaErrorInvalidValue;
++    cudaError_t e;
++    if (M == 1 && rank <= 64) {
++        // Spread short decode projections over one CTA per rank component.
++        dense_gemv_small_n_kernel<BF, BF><<<rank, 32, 0, stream>>>(
++            static_cast<const BF*>(x), static_cast<const BF*>(a), nullptr,
++            static_cast<BF*>(ax), 1, rank, K);
++        e = cudaGetLastError();
++    } else {
++        e = ops_dense_linear(x, a, nullptr, ax, M, rank, K, DTYPE_BF16, DTYPE_BF16, stream);
++    }
++    if (e != cudaSuccess) return e;
++    const auto* xp = static_cast<const BF*>(ax);
++    const auto* bp = static_cast<const BF*>(b);
++    auto* yp = static_cast<BF*>(y);
++    if (rank == 16) {
++        lora_b_add_kernel<true><<<dim3((width + 63) / 64, M), 128, 0, stream>>>(
++            xp, bp, yp, width, stride, rank);
++    } else {
++        lora_b_add_kernel<false><<<dim3((width + 15) / 16, M), 128, 0, stream>>>(
++            xp, bp, yp, width, stride, rank);
++    }
++    return cudaGetLastError();
++}
+ 
+ cudaError_t ops_dense_linear(
+     const void* x,

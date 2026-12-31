@@ -1,0 +1,5 @@
+triton_add {'ok': True, 's': 2.425}
+torch.nn.functional.grouped_mm {'ok': True, 's': 0.164}
+torch._grouped_mm {'ok': True, 's': 0.001}
+torch.compile {'ok': True, 's': 7.12}
+finished

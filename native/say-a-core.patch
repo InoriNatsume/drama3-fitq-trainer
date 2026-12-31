@@ -1,0 +1,52 @@
+Say-A native/fitq2 at 4fe7f082d9929517850f0dc3c2096dbebb90ee26
+Copyright 2026 Say-A Contributors
+SPDX-License-Identifier: CC-BY-NC-SA-4.0
+Changes by Drama 3 FITQ Trainer: make the app, server, Web Console,
+installation and server tests optional while retaining core test targets.
+
+diff --git a/native/fitq2/CMakeLists.txt b/native/fitq2/CMakeLists.txt
+--- a/native/fitq2/CMakeLists.txt
++++ b/native/fitq2/CMakeLists.txt
+@@ -227,6 +227,8 @@
+         say_a_gpu_runtime
+ )
+ 
++option(SAY_A_BUILD_APP "Build the HTTP server, Web Console and Say-A CLI" ON)
++if(SAY_A_BUILD_APP)
+ # Layer 3: HTTP/1.1 Server, Built-in Web Console (Vite singlefile), REST / OpenAI / Batch API
+ set(SAY_A_STUDIO_DIST_HTML "${CMAKE_CURRENT_SOURCE_DIR}/web/studio/dist/index.html")
+ if(NOT EXISTS "${SAY_A_STUDIO_DIST_HTML}")
+@@ -286,6 +288,7 @@
+ if(WIN32)
+     target_link_libraries(say_a_server PUBLIC ws2_32)
+ endif()
++endif()
+ 
+ function(say_a_configure_gpu_target target_name)
+     if(SAY_A_BACKEND STREQUAL "CUDA")
+@@ -293,6 +296,7 @@
+     endif()
+ endfunction()
+ 
++if(SAY_A_BUILD_APP)
+ # Layer 4: CLI Executable
+ add_executable(say-a
+     src/main.cpp
+@@ -308,6 +312,7 @@
+ target_link_libraries(say-a PRIVATE say_a_server fitq2_core)
+ 
+ include(Install)
++endif()
+ 
+ if(BUILD_TESTING)
+     add_executable(fitq2_m0_tests
+@@ -390,7 +395,9 @@
+     target_link_libraries(fitq2_m4_low_vram_tests PRIVATE fitq2_core)
+     add_test(NAME fitq2_m4_low_vram_tests COMMAND fitq2_m4_low_vram_tests)
+     set_tests_properties(fitq2_m4_low_vram_tests PROPERTIES TIMEOUT 600)
++endif()
+ 
++if(BUILD_TESTING AND SAY_A_BUILD_APP)
+     add_executable(say_a_server_tests
+         tests/test_server_security.cpp
+     )

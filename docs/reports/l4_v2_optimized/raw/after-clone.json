@@ -1,0 +1,42 @@
+{
+  "base_clone_cuda": {
+    "reference_wav": "<redacted>.wav",
+    "reference_sec": 4.451315192743764,
+    "reference_frames": 96,
+    "ref_encode_ms": 859.6444899999369,
+    "results": [
+      {
+        "prompt_id": 1,
+        "seconds": 3.622312925170068,
+        "wall_ms": 13556.35667100023,
+        "ms_per_sec": 3742.4587414307275
+      },
+      {
+        "prompt_id": 2,
+        "seconds": 3.3901133786848074,
+        "wall_ms": 2010.6125620000057,
+        "ms_per_sec": 593.0812151126407
+      }
+    ]
+  },
+  "adapter_clone_cuda": {
+    "reference_wav": "<redacted>.wav",
+    "reference_sec": 4.451315192743764,
+    "reference_frames": 96,
+    "ref_encode_ms": 882.6488140002766,
+    "results": [
+      {
+        "prompt_id": 1,
+        "seconds": 3.250793650793651,
+        "wall_ms": 13385.923209999874,
+        "ms_per_sec": 4117.740049951133
+      },
+      {
+        "prompt_id": 2,
+        "seconds": 4.08671201814059,
+        "wall_ms": 2411.3746600000923,
+        "ms_per_sec": 590.0525041393158
+      }
+    ]
+  }
+}

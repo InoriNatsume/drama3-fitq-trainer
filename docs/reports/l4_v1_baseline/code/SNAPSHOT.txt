@@ -1,0 +1,2 @@
+v1 dense joint-training baseline snapshot (from local/colab_l4/joint-src.tar.gz).
+Intermediate pre-optimization packed16/64 source_hashes are recorded inside raw/kernel-bench/*.json.

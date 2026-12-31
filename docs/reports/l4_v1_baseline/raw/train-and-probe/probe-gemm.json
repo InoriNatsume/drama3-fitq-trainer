@@ -1,0 +1,129 @@
+{
+  "1": {
+    "base": {
+      "scores": 0,
+      "max_abs": 0.0,
+      "id": 0,
+      "weight": 0,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "repeat": {
+      "scores": 0,
+      "max_abs": 0.0,
+      "id": 0,
+      "weight": 0,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "compact_repeat": {
+      "scores": 0,
+      "max_abs": 0.0,
+      "id": 0,
+      "weight": 0,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "float32": {
+      "scores": 86841,
+      "max_abs": 2.384185791015625e-06,
+      "id": 0,
+      "weight": 2349,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "repad": {
+      "scores": 0,
+      "max_abs": 0.0,
+      "id": 0,
+      "weight": 0,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "sweep": {
+      "424": 0,
+      "640": 22,
+      "768": 22,
+      "828": 0
+    },
+    "bf16_full_reduction": {
+      "scores": 104,
+      "max_abs": 0.03125,
+      "id": 0,
+      "weight": 1,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    }
+  },
+  "2": {
+    "base": {
+      "scores": 48120,
+      "max_abs": 0.03125,
+      "id": 51,
+      "weight": 883,
+      "different_rows": 29,
+      "set_rows": 7,
+      "order_only": 22
+    },
+    "repeat": {
+      "scores": 0,
+      "max_abs": 0.0,
+      "id": 0,
+      "weight": 0,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "compact_repeat": {
+      "scores": 0,
+      "max_abs": 0.0,
+      "id": 0,
+      "weight": 0,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "float32": {
+      "scores": 116939,
+      "max_abs": 1.9073486328125e-06,
+      "id": 0,
+      "weight": 3097,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "repad": {
+      "scores": 0,
+      "max_abs": 0.0,
+      "id": 0,
+      "weight": 0,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    },
+    "sweep": {
+      "567": 51,
+      "640": 0,
+      "768": 0,
+      "896": 59,
+      "1024": 0,
+      "1152": 0,
+      "1256": 0
+    },
+    "bf16_full_reduction": {
+      "scores": 0,
+      "max_abs": 0.0,
+      "id": 0,
+      "weight": 0,
+      "different_rows": 0,
+      "set_rows": 0,
+      "order_only": 0
+    }
+  }
+}

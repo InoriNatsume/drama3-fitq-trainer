@@ -248,9 +248,12 @@ def _native_cache(run: Run, todo: dict, reuse: bool, legacy_base: str | None) ->
     )
     # Persist each chunk before loading more rows to bound host memory and
     # allow interrupted prefix extraction to resume.
+    chunk_size = 128 if device == "cuda" else 16
     keys = list(todo)
-    for start in range(0, len(keys), 16):
-        chunk = keys[start : start + 16]
+    if device == "cuda" and len(keys) > chunk_size:
+        keys.sort(key=lambda k: todo[k][1].stat().st_size)
+    for start in range(0, len(keys), chunk_size):
+        chunk = keys[start : start + chunk_size]
         records = []
         for key in chunk:
             coded = torch.load(
@@ -258,7 +261,9 @@ def _native_cache(run: Run, todo: dict, reuse: bool, legacy_base: str | None) ->
             )
             check_frames(run.shape, coded["frames"], coded["prompt"], run.limit)
             records.append(coded)
-        states = extractor.extract_many([r["frames"] for r in records], chunk_size=16)
+        states = extractor.extract_many(
+            [r["frames"] for r in records], chunk_size=chunk_size
+        )
         for key, record, hidden in zip(chunk, records, states, strict=True):
             if not torch.isfinite(hidden).all():
                 raise Failure(
@@ -273,6 +278,9 @@ def _native_cache(run: Run, todo: dict, reuse: bool, legacy_base: str | None) ->
                     "split_layer": 32,
                 },
             )
+        done = min(start + len(chunk), len(keys))
+        if done == len(keys) or done % chunk_size == 0:
+            print(f"prefix32 {done}/{len(keys)}", file=sys.stderr, flush=True)
     return imported
 
 

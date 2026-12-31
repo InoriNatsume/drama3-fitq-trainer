@@ -1,4 +1,4 @@
-# L4 실측 리포트 (v1 · 초기 구현 기준선)
+# L4 실측 01 · 초기 기준선
 
 ## 이 문서의 목적
 
@@ -6,7 +6,7 @@ Drama 3 Backbone 마지막 8층과 Audio Tower 공동 LoRA 학습을 PyTorch 기
 
 - **측정 환경**: NVIDIA L4 (23,034 MiB, SM 8.9), Python 3.13.18, PyTorch 2.14.1+cu130, CUDA 13.0, Triton 3.8.0
 - **공통 학습 측정 조건**: `batch=8`, `rank=16`, `accumulation=1`, `max_padded_tokens=1536`, `seed=42` (`1 GiB = 1024^3`)
-- **근거 자료**: [raw 실측 파일](l4_v1_baseline/raw/) · [당시 코드 스냅샷](l4_v1_baseline/code/)
+- **근거 자료**: [raw 실측 파일](l4_01_baseline/raw/) · [당시 코드 스냅샷](l4_01_baseline/code/)
 
 ## 1. 이 버전의 구현 구성
 

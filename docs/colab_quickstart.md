@@ -1,21 +1,26 @@
-# Colab L4에서 첫 실행
+# Colab L4 실행 절차
 
 - Python 3.11 이상과 CUDA 지원 PyTorch
-- Say-A [고정 커밋](../CREDITS.md) `4fe7f08`을 포함한 저장소 경로 `reference_repo/say-a`
-- [예제 설정](../train.example.toml)의 모델 경로 `models/`와 데이터 경로 `data/wav/`, `data/captions.csv`
+- [예제 설정](../train.example.toml) 또는 [L4 프리셋](../presets/l4-joint-packed64.toml)의 모델 경로 `models/`와 데이터 경로 `data/wav/`, `data/captions.csv`
+- `sample`/`verify` 실행 시에는 `native/` C++ 추론 브리지([CREDITS.md](../CREDITS.md) 참조)를 빌드한다.
 
-프로젝트 루트에서 실행한다. 중단된 학습은 `train` 대신 `resume`을 사용한다.
+프로젝트 루트에서 실행한다.
 
 ```bash
 set -e
+python -m pip install -e '.[train]'
 cfg=train.example.toml
-bash scripts/run_colab.sh setup reference_repo/say-a   # 패키지 설치 · Say-A 브리지 빌드 · pytest
-bash scripts/run_colab.sh prepare "$cfg"               # doctor · 데이터 검사 · 캐시 생성 · verify · dry-run
-bash scripts/run_colab.sh benchmark "$cfg"             # 속도·VRAM 3스텝 측정 (--longest, --mixed, --profile 추가 가능)
-bash scripts/run_colab.sh train "$cfg"                 # 본 학습 실행 (비대화형)
-# bash scripts/run_colab.sh resume "$cfg"              # 중단된 학습을 최신 체크포인트에서 재개
-bash scripts/run_colab.sh sample "$cfg"                # 최신 어댑터 비교 합성 (DRAMA_CODEC_DEVICE=cuda 기본, --base로 원본)
-bash scripts/run_colab.sh export "$cfg"                # 추론용 병합 가중치·오버레이 내보내기 (--adapter-only 가능)
+
+# 1. TOML에서 켠 단계 일괄 실행 (완료 단계는 재실행 시 자동 건너뜀)
+drama-trainer run --config "$cfg" --non-interactive
+
+# 2. 개별 단계 실행 · 벤치마크 · 재개
+drama-trainer benchmark --config "$cfg" --batch 8 --rank 16 --steps 3 --longest
+drama-trainer resume --config "$cfg" --latest
+
+# 3. 비교 합성(sample) 또는 로짓 대조(verify) 실행 시 추론 브리지 빌드
+# bash scripts/run_colab.sh setup reference_repo/say-a
+# DRAMA_CODEC_DEVICE=cuda drama-trainer sample --config "$cfg"
 ```
 
-[CLI와 설정](cli_and_config.md) · [전문가 커널](expert_modes.md)
+[CLI와 설정](cli_and_config.md) · [아키텍처 개요](architecture.md) · [전문가 커널](expert_modes.md)

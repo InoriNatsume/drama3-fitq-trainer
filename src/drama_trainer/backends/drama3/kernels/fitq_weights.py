@@ -2,12 +2,15 @@
 """Load the frozen suffix of the slim Drama 3 FITQ 2.0 checkpoint.
 
 Dense modes decode frozen weights once at load. Packed modes decode in the
-CUDA matrix product using the pinned Say-A tile decoder. See native/NOTICE.
+CUDA matrix product using the same bundled decoder. See native/NOTICE.
 """
 
 import ctypes
 import math
+import shutil
 import subprocess
+import sys
+import weakref
 from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
@@ -62,7 +65,7 @@ _CODES = (
 _DECODER = r"""
 #include <cstdint>
 #include <cstring>
-#include "fitq2_decode.cuh"
+#include <fitq2_decode.cuh>
 
 template<int Code>
 void unpack(const uint32_t* src, uint8_t* dst, int count, int n, int k) {
@@ -82,8 +85,12 @@ void unpack(const uint32_t* src, uint8_t* dst, int count, int n, int k) {
     }
 }
 
-extern "C" float decode(const uint32_t* src, uint8_t* dst, int code,
-                        int bytes, int count, int n, int k) {
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+float decode(const uint32_t* src, uint8_t* dst, int code,
+             int bytes, int count, int n, int k) {
     const int words = fitq2::code_words(code);
     if (!words || bytes != (count * (n / 16) * (k / 16)) * words * 4) return -1;
     FITQ2_DISPATCH_CODE(code, unpack, src, dst, count, n, k)
@@ -92,39 +99,44 @@ extern "C" float decode(const uint32_t* src, uint8_t* dst, int code,
 """
 
 
-def _decoder_headers(bridge: Path):
-    for binary in (bridge, Path("build/drama_bridge")):
-        headers = binary.resolve().parent.parent / "native/fitq2/kernels"
-        if (headers / "fitq2_decode.cuh").is_file():
-            return headers
-    raise FileNotFoundError("Build the pinned Say-A bridge before loading FITQ.")
+def _decoder_headers(bridge: Path | None = None) -> Path:
+    bundled = Path(__file__).resolve().parent
+    if (bundled / "fitq2_decode.cuh").is_file():
+        return bundled
+    # Older source checkouts can still supply a bridge-relative header.
+    if bridge is not None:
+        legacy = bridge.resolve().parent.parent / "native/fitq2/kernels"
+        if (legacy / "fitq2_decode.cuh").is_file():
+            return legacy
+    raise FileNotFoundError(bundled / "fitq2_decode.cuh")
 
 
-def _compile_decoder(bridge: Path):
-    headers = _decoder_headers(bridge)
-    with TemporaryDirectory() as tmp:
-        lib = Path(tmp) / "decode.so"
-        subprocess.run(
-            [
-                "g++",
-                "-std=c++20",
-                "-O3",
-                "-fopenmp",
-                "-shared",
-                "-fPIC",
-                "-I",
-                str(headers),
-                "-x",
-                "c++",
-                "-",
-                "-o",
-                str(lib),
-            ],
-            input=_DECODER,
-            text=True,
-            check=True,
-        )
-        decode = ctypes.CDLL(str(lib)).decode
+def _compile_decoder(bridge: Path | None = None, *, headers: Path | None = None):
+    headers = _decoder_headers(bridge) if headers is None else headers.resolve()
+    compiler = next((c for c in ("g++", "cl", "clang++") if shutil.which(c)), None)
+    if compiler is None:
+        raise FileNotFoundError("FITQ decoding requires g++, cl or clang++")
+    with ExitStack() as stack:
+        tmp = Path(stack.enter_context(TemporaryDirectory()))
+        lib = tmp / ("decode.dll" if sys.platform == "win32" else "decode.so")
+        (tmp / "decode.cpp").write_text(_DECODER, encoding="utf-8")
+        if compiler == "cl":
+            flags = ["/nologo", "/std:c++20", "/O2", "/LD", "/I", str(headers)]
+        else:
+            flags = ["-std=c++20", "-O3", "-shared", "-I", str(headers), "-o", str(lib)]
+            if sys.platform != "win32":
+                flags.append("-fPIC")
+            if compiler == "g++":
+                flags.append("-fopenmp")
+        subprocess.run([compiler, *flags, "decode.cpp"], cwd=tmp, check=True)
+        library = ctypes.CDLL(str(lib))
+        decode = library["decode"]
+        if sys.platform == "win32":
+            # Windows keeps a loaded DLL locked until its last use.
+            from _ctypes import FreeLibrary
+
+            stack.callback(FreeLibrary, library._handle)
+            weakref.finalize(decode, stack.pop_all().close)
         decode.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 5
         decode.restype = ctypes.c_float
         return decode
@@ -553,11 +565,9 @@ def load_suffix(
     mode = expert_mode(run.config.sections.get("training", {}))
     rows = int(mode[6:]) if mode.startswith("packed") else 0
     if rows:
-        decode = compile_product(
-            _decoder_headers(run.bridge), torch.cuda.get_device_capability(device)
-        )
+        decode = compile_product(arch=torch.cuda.get_device_capability(device))
     else:
-        decode = _compile_decoder(run.bridge)
+        decode = _compile_decoder()
     layers: dict[int, nn.Module] = {}
     with ExitStack() as stack:
         reader = _Reader(run, stack)

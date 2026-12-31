@@ -13,14 +13,17 @@ dependencies = ["pydantic>=2.0"]
 drama-trainer = "drama_trainer.cli:main"
 
 [project.optional-dependencies]
-train = ["torch>=2.5", "safetensors>=0.4", "tensorboard>=2.15"]
+train = ["torch>=2.5", "safetensors>=0.4", "tensorboard>=2.15", "tokenizers>=0.19"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-drama_trainer = ["backends/drama3/kernels/fitq_matmul.cu"]
+drama_trainer = [
+    "backends/drama3/kernels/fitq_matmul.cu",
+    "backends/drama3/kernels/fitq2_decode.cuh",
+]
 
 [tool.pytest.ini_options]
 markers = ["cuda: tests requiring an NVIDIA CUDA GPU"]

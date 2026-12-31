@@ -51,6 +51,9 @@ export = true
 audio_dir = "./data/wav"
 metadata = "./data/captions.csv"
 
+[cache]
+backend = "native"
+
 [training]
 epochs = 2
 micro_batch_size = 8
@@ -76,11 +79,34 @@ fused = true
 
 | 키 / 환경변수 | 위치 | 기본값 · 용도 |
 |---|---|---|
+| `backend` | `[cache]` | `"native"` (v2 기본, 32층 분할 전용) / `"say_a"` (v1 변환 기본, 32·40층 분할) |
 | `expert_mode` | `[kernel]` (v1: `[training]`) | `dense` / `compact` / `packed16` / `packed32` / `packed64` ([전문가 커널](expert_modes.md)) |
 | `gradient_checkpointing` | `[training]` | `true` · `packed64`에서 `false`로 끄면 VRAM 여유 시 학습 가속 |
 | `length_bucketing` | `[training]` | `false` · 비슷한 길이 발화끼리 묶어 패딩 절감 |
 | `compile_model` | `[kernel]` (v1: `[training]`) | `false` · `torch.compile` 적용 (커스텀 CUDA/Triton 커널 제외) |
 | `DRAMA_CODEC_DEVICE` | 환경변수 | `auto` / `cuda` / `cpu` · 24 GB GPU `sample`/`clone` 시 CPU 폴백 방지를 위해 `cuda` 권장 (`serve` 모드는 CUDA 고정) |
+
+### 캐시 재사용
+
+- `reuse = true`이면 두 경로가 같은 `codec-v2`·`prefix32` 파일을 재사용한다. 경로별로 새로 생성하려면 `cache.dir`을 분리한다.
+- Say-A 브리지는 `backend = "say_a"`, `verify`, `sample`, `clone`, `serve`에 필요하다. `native` 캐시에 첫 행의 비교 파일이 없으면 `verify`가 해당 프레임으로 Say-A 기준값을 메모리에 생성한다.
+
+### 캐시 수치 대조
+
+```bash
+python scripts/guards/check_b_parity.py --config train.example.toml --bridge build/drama_bridge --limit 3 --json parity.json
+```
+
+Colab L4에서 CSV 첫 3행을 두 경로로 새로 계산한다. `--json`만 지정하면 JSON은 표준 출력, 표는 표준 오류로 보낸다.
+
+| 항목 | 비교 기준 | 행별 합격 조건 |
+|---|---|---|
+| Prompt | 토큰 ID 일치율 | 100% |
+| 코덱 | q0·q1~q9 일치율, 복원 파형의 길이·유한성·진폭 | 참고용 |
+| `isolated` | 같은 Say-A 프레임의 0~31층 출력 | 상대 L2 ≤ 0.05, cosine ≥ 0.995 |
+| `end-to-end` | 각 경로의 프레임으로 계산한 출력. 길이가 다르면 짧은 쪽 끝을 0으로 채움 | 참고용 |
+
+모든 행이 통과하면 스크립트 종료 코드는 `0`, 기준을 벗어나면 `1`이다.
 
 ## 4. 종료 코드 · 리포트
 

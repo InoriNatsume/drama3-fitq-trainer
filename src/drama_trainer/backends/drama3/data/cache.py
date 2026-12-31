@@ -1,5 +1,6 @@
-"""Stream recordings through separate Codec and Backbone processes on Colab."""
+"""Cache training frames and frozen states in two independent phases."""
 
+import gc
 import json
 import struct
 import sys
@@ -10,12 +11,20 @@ import torch
 from torch import Tensor
 from torch.nn.utils.rnn import pad_sequence
 
-from drama_trainer.config import Failure
+from drama_trainer.config import ConfigError, Failure, expert_mode
 
 from ..model.tower import Shape
 from ..say_a.bridge import Stream, bridge, packet
 from ..say_a.runtime import Run, atomic, digest, signature, write_json
 from .dataset import validate
+
+
+def _backend(run: Run) -> str:
+    return run.config.sections.get("cache", {}).get("backend", "say_a")
+
+
+def cache_device(run: Run) -> str:
+    return "cuda" if _backend(run) == "say_a" or torch.cuda.is_available() else "cpu"
 
 
 def build_rows(run: Run, limit: int | None = None):
@@ -24,7 +33,7 @@ def build_rows(run: Run, limit: int | None = None):
     if result.issues:
         issue = result.issues[0]
         raise Failure(4, f"데이터 오류 {issue.get('line', '-')}행 {issue['reason']}")
-    if not run.bridge.is_file():
+    if (_backend(run) == "say_a" or run.split_layer != 32) and not run.bridge.is_file():
         raise Failure(3, "build/drama_bridge가 필요합니다.")
     # Codec protocol v2 is independent of the implementation of suffix training.
     # Bump when tokenization, audio preprocessing or frame layout changes.
@@ -118,6 +127,15 @@ def comparison_record(run: Run) -> dict:
     path = paths[0]
     state = torch.load(path, weights_only=True, map_location="cpu")
     result = _comparison(path, state)
+    if result is None and _backend(run) == "native" and run.split_layer == 32:
+        # Verify the suffix against Say-A's own prefix, without replacing the
+        # training state or tying a reference sidecar to a different prefix.
+        if not run.bridge.is_file():
+            raise Failure(3, "verify에 build/drama_bridge가 필요합니다.")
+        p, frames = state["prompt"], state["frames"]
+        check_frames(run.shape, frames, p, run.limit)
+        with bridge(run, "prefix32") as stream:
+            return extract(run, stream, p, frames, True)
     if result is None:
         raise Failure(
             4, "첫 발화 비교용 캐시가 필요합니다. cache --limit 1을 실행하세요."
@@ -136,7 +154,9 @@ def encode(run: Run, stream: Stream, path: Path, text: str) -> tuple[int, Tensor
     return p, frames
 
 
-def extract(run: Run, stream: Stream, p: int, frames: Tensor, compare: bool) -> dict:
+def extract_hidden(
+    run: Run, stream: Stream, p: int, frames: Tensor, compare: bool
+) -> Tensor:
     n = len(frames)
     values = frames.contiguous().to(torch.int64).numpy()
     data = values.astype("<i8", copy=False).tobytes()
@@ -144,6 +164,12 @@ def extract(run: Run, stream: Stream, p: int, frames: Tensor, compare: bool) -> 
     hidden = stream.tensor(torch.float32, n - 1, run.shape.dim)
     if not torch.isfinite(hidden).all():
         raise Failure(6, "Backbone 출력에 비정상값이 있습니다.")
+    return hidden
+
+
+def extract(run: Run, stream: Stream, p: int, frames: Tensor, compare: bool) -> dict:
+    n = len(frames)
+    hidden = extract_hidden(run, stream, p, frames, compare)
     record = {"prompt": p, "frames": frames, "hidden": hidden.bfloat16()}
     if run.split_layer == 32:
         record["split_layer"] = 32
@@ -161,9 +187,101 @@ def extract(run: Run, stream: Stream, p: int, frames: Tensor, compare: bool) -> 
     return record
 
 
+def _import_codes(run: Run, base: str, path: Path, text: str, encoded: Path) -> bool:
+    legacy = signature([base, digest(path), text])
+    source = run.config.cache_dir / "codes" / (legacy + ".pt")
+    if not intact(source):
+        return False
+    old = torch.load(source, map_location="cpu", weights_only=True)
+    check_frames(run.shape, old["frames"], old["prompt"], run.limit)
+    save_record(encoded, {"frames": old["frames"], "prompt": old["prompt"]})
+    return True
+
+
+def _native_cache(run: Run, todo: dict, reuse: bool, legacy_base: str | None) -> int:
+    from ..codec import Drama3Codec
+    from ..prefix import Drama3Tokenizer, PrefixExtractor, build_training_frames
+
+    device = cache_device(run)
+    root = run.config.cache_dir
+    codes = root / "codec-v2"
+    imported = 0
+    codec = None
+    for key, (line, path, text) in todo.items():
+        encoded = codes / (key + ".pt")
+        if reuse and intact(encoded):
+            continue
+        if legacy_base and _import_codes(run, legacy_base, path, text, encoded):
+            imported += 1
+            continue
+        if codec is None:
+            codec = Drama3Codec.from_model_dir(
+                run.config.model_dir, device=device, dtype=torch.float32
+            )
+            tokenizer = Drama3Tokenizer(run.config.model_dir)
+        try:
+            frames, p = build_training_frames(
+                tokenizer,
+                run.shape,
+                text,
+                codec.encode_wav(path).cpu(),
+                speaker=run.speaker,
+                limit=run.limit,
+            )
+            check_frames(run.shape, frames, p, run.limit)
+        except Failure as exc:
+            raise Failure(exc.code, f"CSV {line}행 인코딩 실패. {exc.message}") from exc
+        save_record(encoded, {"prompt": p, "frames": frames})
+
+    del codec
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+
+    mode = (
+        expert_mode(run.config.sections.get("training", {}))
+        if device == "cuda"
+        else "dense"
+    )
+    extractor = PrefixExtractor(
+        run.config.model_dir, device=device, split_layer=32, expert_mode=mode
+    )
+    # Persist each chunk before loading more rows to bound host memory and
+    # allow interrupted prefix extraction to resume.
+    keys = list(todo)
+    for start in range(0, len(keys), 16):
+        chunk = keys[start : start + 16]
+        records = []
+        for key in chunk:
+            coded = torch.load(
+                codes / (key + ".pt"), map_location="cpu", weights_only=True
+            )
+            check_frames(run.shape, coded["frames"], coded["prompt"], run.limit)
+            records.append(coded)
+        states = extractor.extract_many([r["frames"] for r in records], chunk_size=16)
+        for key, record, hidden in zip(chunk, records, states, strict=True):
+            if not torch.isfinite(hidden).all():
+                raise Failure(
+                    6, f"CSV {todo[key][0]}행 Backbone 출력에 비정상값이 있습니다."
+                )
+            save_record(
+                state_path(run, key),
+                {
+                    "prompt": record["prompt"],
+                    "frames": record["frames"],
+                    "hidden": hidden.bfloat16(),
+                    "split_layer": 32,
+                },
+            )
+    return imported
+
+
 def cache(
     run: Run, limit: int | None = None, *, codec_from_bridge: Path | None = None
 ) -> dict:
+    backend = _backend(run)
+    if backend == "native" and run.split_layer != 32:
+        raise ConfigError('cache.backend = "native"에는 32층 분할이 필요합니다.')
     rows = build_rows(run, limit)
     root = run.config.cache_dir
     reuse = run.config.sections.get("cache", {}).get("reuse", True)
@@ -189,14 +307,16 @@ def cache(
         if key in todo:
             continue
         if reuse and intact(output):
-            if key != first:
+            if backend == "native" or key != first:
                 continue
             state = torch.load(output, weights_only=True, map_location="cpu")
             if _comparison(output, state) is not None:
                 continue
             reference_only = state
         todo[key] = (line, path, text)
-    if todo:
+    if todo and backend == "native":
+        imported = _native_cache(run, todo, reuse, legacy_base)
+    elif todo:
         # Keep completed encodings when either GPU phase is interrupted.
         codes = root / ("codec-v2" if run.split_layer == 32 else "codes")
         with ExitStack() as stack:
@@ -207,17 +327,9 @@ def cache(
                 encoded = codes / (key + ".pt")
                 if reuse and intact(encoded):
                     continue
-                if legacy_base:
-                    legacy = signature([legacy_base, digest(path), text])
-                    source = root / "codes" / (legacy + ".pt")
-                    if intact(source):
-                        old = torch.load(source, map_location="cpu", weights_only=True)
-                        check_frames(run.shape, old["frames"], old["prompt"], run.limit)
-                        save_record(
-                            encoded, {"frames": old["frames"], "prompt": old["prompt"]}
-                        )
-                        imported += 1
-                        continue
+                if legacy_base and _import_codes(run, legacy_base, path, text, encoded):
+                    imported += 1
+                    continue
                 if encoder is None:
                     encoder = stack.enter_context(bridge(run, "encode"))
                 try:
@@ -271,6 +383,8 @@ def cache(
                     print(f"cache {i}/{len(todo)}", file=sys.stderr, flush=True)
     created = len(todo) - int(reference_only is not None)
     stats = {"rows": len(rows), "created": created, "reused": len(rows) - created}
+    if backend == "native":
+        stats["backend"] = backend
     if codec_from_bridge is not None:
         stats["imported_codes"] = imported
     return stats

@@ -30,6 +30,7 @@ validation_fraction = 0.0
 max_seq_len = 1024
 
 [cache]
+backend = "native"  # native (32층 분할) | say_a
 dir = "./cache"
 reuse = true
 hidden_dtype = "bf16"

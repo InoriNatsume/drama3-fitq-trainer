@@ -1,6 +1,16 @@
 # Drama 3 FITQ Trainer
 
-Drama 3 FITQ 2.0 모델의 Backbone 마지막 8층과 Audio Tower에 어댑터를 공동 학습하고 전용 커널·학습 기법을 벤치마크하는 Drama 3 전용 학습 툴킷이다. 현재는 코덱 인·디코딩, 앞 32층 상태 추출, 비교 합성에 고정 커밋의 Say-A 브리지 패치를 사용한다. ([Colab 실행 절차](docs/colab_quickstart.md))
+Drama 3 FITQ 2.0 모델의 Backbone 마지막 8층과 Audio Tower에 어댑터를 공동 학습한다. v2 기본 설정에서는 Say-A 브리지 없이 캐시를 만들고 학습할 수 있다. ([Colab 실행 절차](docs/colab_quickstart.md))
+
+## 캐시와 Say-A
+
+| 선택 | 실행 경로 |
+|---|---|
+| `[cache] backend = "native"` (v2 기본) | PyTorch 코덱, 토크나이저, 동봉한 FITQ2 디코더로 0~31층 출력 생성 |
+| `[cache] backend = "say_a"` (v1 변환 기본) | Say-A 브리지로 캐시 생성. Audio Tower 단독 학습도 지원 |
+| Say-A가 필요한 작업 | `say_a` 캐시, `verify`, `sample`, `clone`, `serve`, [두 경로 수치 대조](scripts/guards/check_b_parity.py) |
+
+## 문서
 
 | 시작점 | 확인할 내용 |
 |---|---|
@@ -13,7 +23,7 @@ Drama 3 FITQ 2.0 모델의 Backbone 마지막 8층과 Audio Tower에 어댑터�
 
 ## 추후 과제
 
-- **Say-A 의존 분리**: 격리된 `backends/drama3/say_a/` 백엔드를 기준선으로 두고 FITQ2 디코더·코덱·0~31층 추출·추론을 단계적으로 독립 구현([개발 방향](docs/direction.md)).
+- **추론 독립 구현**: Say-A 합성 결과를 기준으로 음질과 속도 비교([개발 방향](docs/direction.md)).
 - **데이터셋 숨소리 포착 및 전처리**: 학습 음성에서 숨소리를 탐지·분리하는 방법 조사 및 전처리 파이프라인 검토.
 - **보이스 클론 능력 보존 및 회로 분석(XAI/MI)**: LoRA 학습 후에도 보이스 클론 능력을 유지하는 방법 검토와 모델 내부 보이스 클론 회로 분석(XAI/MI).
 - **설계·기술 선택 및 학습 설정 근거 확보**: 외부 예시 설정에 의존 중인 하이퍼파라미터와 기술·설계 선택에 대한 자체 비교·검증 근거 확보.

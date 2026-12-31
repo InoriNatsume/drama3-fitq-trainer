@@ -5,6 +5,16 @@
 - **본 저장소**: [CC BY-NC-SA 4.0](LICENSE) (자체 구현 학습 도구 및 Say-A 파생 패치·FWHT 원형 포함)
 - **Say-A 파생 고지**: Copyright 2026 Say-A Contributors · [native/NOTICE](native/NOTICE) · 패치 4종([say-a-core](native/say-a-core.patch), [training](native/training.patch), [prefix](native/prefix.patch), [backbone-overlay](native/backbone-overlay.patch))
 
+## Say-A 파생 구현
+
+| 위치 (`src/drama_trainer/backends/drama3/` 기준) | Say-A `4fe7f08` 기반 변경 사항 (CC BY-NC-SA 4.0) |
+|---|---|
+| [kernels/fitq2_decode.cuh](src/drama_trainer/backends/drama3/kernels/fitq2_decode.cuh) | `native/fitq2/kernels/fitq2_decode.cuh`의 CPU·GPU 함수 한정자와 MSVC 지원 조정 |
+| [codec/](src/drama_trainer/backends/drama3/codec/) | Drama 3 Modded-DAC을 PyTorch로 이식 |
+| [prefix/](src/drama_trainer/backends/drama3/prefix/) | `prompt.cpp`의 대본 구성과 임베딩 규칙을 0~31층 추출에 적용 |
+
+## 원본 및 참고 자료
+
 | 출처 | 용도 | 라이선스 |
 |---|---|---|
 | [applepines/say-a (`4fe7f08`)](https://github.com/applepines/say-a/tree/4fe7f082d9929517850f0dc3c2096dbebb90ee26) | Native FITQ 연산·엔진 패치 기반, FWHT 원형 | [CC BY-NC-SA 4.0](https://github.com/applepines/say-a/blob/4fe7f082d9929517850f0dc3c2096dbebb90ee26/LICENSE) · [NOTICE](https://github.com/applepines/say-a/blob/4fe7f082d9929517850f0dc3c2096dbebb90ee26/NOTICE) |

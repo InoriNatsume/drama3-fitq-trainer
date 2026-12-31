@@ -15,14 +15,15 @@ import torch
 def _library(arch, headers=None):
     if arch < (8, 0):
         raise RuntimeError("BF16 Tensor Core 지원 GPU가 필요합니다.")
-    source = Path(__file__).with_name("fitq_matmul.cu")
+    source = Path(__file__).resolve().with_name("fitq_matmul.cu")
     sm = f"sm_{arch[0]}{arch[1]}"
-    digest = hashlib.sha256(source.read_bytes())
+    source_bytes = source.read_bytes()
+    digest = hashlib.sha256(source_bytes)
     if headers is None:
         flags = ["-DFITQ_TRANSFORMS_ONLY"]
         kind = "transform"
     else:
-        # The pinned decoder includes only stdint.h.
+        headers = headers.resolve()
         digest.update((headers / "fitq2_decode.cuh").read_bytes())
         flags = ["-I", str(headers)]
         kind = "product"
@@ -33,6 +34,10 @@ def _library(arch, headers=None):
         # Publish atomically, including when two processes build the same key.
         with TemporaryDirectory(dir=cache) as tmp:
             output = Path(tmp) / lib.name
+            if headers is not None and headers != source.parent:
+                # A quoted include searches the .cu directory before -I.
+                source = Path(tmp) / source.name
+                source.write_bytes(source_bytes)
             subprocess.run(
                 [
                     "nvcc",
@@ -57,7 +62,11 @@ def _load_library(lib):
     return ctypes.CDLL(str(lib))
 
 
-def compile_product(headers: Path, arch: tuple[int, int]):
+def compile_product(headers: Path | None = None, arch: tuple[int, int] | None = None):
+    if headers is None:
+        headers = Path(__file__).resolve().parent
+    if arch is None:
+        arch = torch.cuda.get_device_capability()
     api = _library(arch, headers)
     ptr, integer = ctypes.c_void_p, ctypes.c_int
     api.tile_bytes.argtypes = [integer]

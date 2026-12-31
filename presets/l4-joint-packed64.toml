@@ -9,6 +9,9 @@ train = true
 sample = false
 export = true
 
+[cache]
+backend = "native"
+
 [kernel]
 expert_mode = "packed64"
 compile_model = false

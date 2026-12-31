@@ -117,6 +117,7 @@ class DatasetConfig(Section):
 
 
 class CacheConfig(Section):
+    backend: Literal["native", "say_a"] = "native"
     dir: Location = "./cache"
     reuse: bool = True
     hidden_dtype: Literal["bf16"] = "bf16"
@@ -282,7 +283,7 @@ def _translate_v1(doc: dict) -> dict:
     version = result.get("schema_version", 1)
     if type(version) is not int or version != 1:
         return result
-    for name in ("training", "lora", "adapter", "kernel", "optimizer"):
+    for name in ("training", "lora", "adapter", "kernel", "optimizer", "cache"):
         if not isinstance(result.get(name, {}), dict):
             raise ConfigError(f"[config/loader] invalid {name} table")
 
@@ -313,6 +314,7 @@ def migrate_v1_dict(doc: dict) -> dict:
     if type(version) is not int or version != 1:
         return result
     result["schema_version"] = 2
+    result.setdefault("cache", {}).setdefault("backend", "say_a")
     adapter = result["adapter"]
     suffix = adapter.setdefault(
         "backbone_suffix_layers", 8 if adapter.get("target") == "joint" else 0

@@ -119,7 +119,7 @@ class Drama3Backend(ModelBackend):
         )
 
     def build_cache(self, config: AppConfig, **options: Any) -> StageResult:
-        from .data.cache import cache
+        from .data.cache import cache, cache_device
         from .say_a.runtime import positive
 
         run = _open(config, options)
@@ -134,7 +134,7 @@ class Drama3Backend(ModelBackend):
             "cache",
             inputs={"metadata": config.dataset.metadata},
             outputs=stats,
-            device="cuda",
+            device=cache_device(run),
         )
 
     def verify(self, config: AppConfig, **options: Any) -> StageResult:

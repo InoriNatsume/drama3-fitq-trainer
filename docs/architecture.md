@@ -6,8 +6,11 @@ Drama 3의 앞부분(Codec + Backbone 0~31층)은 사전 캐시로 고정하고,
 flowchart LR
   CLI["cli.py (run + 개별 명령)"] --> CFG["config/ (pydantic v2 · extends · stage-report)"]
   CLI --> CORE["core/ (pipeline · loop · 4개 슬롯 · benchmark)"]
-  CORE --> BE["backends/drama3/ (model · kernels · data · say_a)"]
-  BE --> NATIVE["native/ (Say-A 브리지 패치)"]
+  CORE --> BE["backends/drama3/"]
+  BE --> CACHE["data/cache.py"]
+  CACHE -->|native| CODEC["codec/ + prefix/prompt.py"] --> P["prefix/extractor.py"]
+  P --> K["kernels/fitq2_decode.cuh"]
+  CACHE -->|say_a| S["say_a/"] --> B["build/drama_bridge"]
 ```
 
 ## 1. 목표 디렉터리 구조
@@ -30,7 +33,16 @@ flowchart LR
 | **Adapter** | `core/contracts.py` | FP32 LoRA (`adapter.safetensors` 기존 키 호환) | DoRA, HydraLoRA, SVD 초기화 등 |
 | **Optimizer & Scheduler** | `core/contracts.py` | fused AdamW · `torch.optim.Muon` · `cosine`/`constant` | 신규 옵티마이저, EMA, WSD 등 |
 | **Train Hook** | `core/contracts.py` | 기존 gradient 계측·채취 훅 | 숨소리 masked loss, 클론 보존 정규화, 커스텀 로깅 |
-| **Model / Inference Backend** | `core/contracts.py` | Drama 3 FITQ + Say-A 브리지 (`backends/drama3/`) | 독립 FITQ 디코더, 자체 코덱·0~31층·추론, 신규 커널 |
+| **Model / Inference Backend** | `core/contracts.py` | Drama 3 FITQ, `native`·`say_a` 캐시 | 독립 추론, 신규 커널 |
+
+### 32층 분할 캐시
+
+| 위치 (`backends/drama3/` 기준) | 처리 | 저장 |
+|---|---|---|
+| `codec/` · `prefix/prompt.py` | WAV를 FP32로 인코딩하고 대본 토큰과 음성 코드, EOS 결합 | `codec-v2/<key>.pt` |
+| `prefix/extractor.py` | 코덱 해제 후 최대 16행씩 0~31층 실행. CPU는 `dense`, CUDA는 `kernel.expert_mode` | `prefix32/<hash>.pt`에 프레임과 EOS 직전까지의 BF16 상태 |
+| `kernels/fitq2_decode.cuh` | 동봉한 FITQ2 디코더를 CPU와 CUDA 커널에서 사용 | — |
+| `data/cache.py` | 두 경로가 캐시 키를 공유하고 파일별 해시 검증 | 각 파일의 `.sha256.json` |
 
 ## 3. 핵심 설계 경계와 최소 관측성
 
@@ -51,4 +63,5 @@ flowchart LR
 | `check_boundaries.py` | `core/` → `backends/` 역참조, 순환 의존, 깨진 import AST 검사 | `python scripts/guards/check_boundaries.py` |
 | `check_ownership.py` | 병렬 작업 시 변경 파일이 지정된 소유 범위를 벗어나지 않았는지 검사 | `python scripts/guards/check_ownership.py --worker <id>` |
 | `check_local.py` | `ruff` + 불변·경계 검사 + Windows CPU 단위/계약 테스트 일괄 실행 | `python scripts/guards/check_local.py` |
+| `check_b_parity.py` | Colab L4에서 두 경로의 토큰·코드·0~31층 출력 대조 | `python scripts/guards/check_b_parity.py --config train.example.toml` |
 | `check_l4_report.py` | Colab L4 실행 JSON 결과를 [L4 최적화 리포트](reports/l4_v2_optimized.md) 기준치와 비교 판정 | `python scripts/guards/check_l4_report.py <result.json>` |

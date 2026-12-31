@@ -1,18 +1,23 @@
-"""Small deterministic FITQ checks for the Colab runtime."""
+"""Deterministic FITQ checks for CPU and CUDA."""
 
+import hashlib
+import shutil
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import torch
 from torch.nn import functional as F
 
+from drama_trainer.backends.drama3.kernels import fitq_weights, packed_cuda
 from drama_trainer.backends.drama3.kernels.fitq_weights import (
     Plain8Projection,
     RoutedExperts,
     _a8_ste,
     _compile_decoder,
     _decode_tiles,
+    _decoder_headers,
     _hadamard,
     _input,
     _output,
@@ -241,21 +246,89 @@ class FitqWeightTests(unittest.TestCase):
             self.assertGreater(actual.abs().max(), 0)
             torch.testing.assert_close(actual, reference, rtol=2e-4, atol=2e-5)
 
-    @unittest.skipUnless(Path("build/drama_bridge").is_file(), "Run after native build")
-    def test_packed_decoder_layout_and_size_check(self):
-        decode = _compile_decoder(Path("build/drama_bridge"))
-        # Four 16x16 FQ5 tiles in K-major order. For zero coarse codes, the
-        # lowest three bits of the first fine byte encode q[0,0] in units of 7.
-        raw = torch.zeros(2, 4, 40 * 4, dtype=torch.uint8)
-        raw[:, :, 64] = torch.tensor([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=torch.uint8)
-        q, centre = _decode_tiles(decode, raw.flatten(1), "fq5", 32, 32)
-        self.assertEqual(centre, 114.5)
-        self.assertEqual(
-            q[:, ::16, ::16].tolist(),
-            [
-                [[0, 14], [7, 21]],
-                [[28, 42], [35, 49]],
-            ],
-        )
-        with self.assertRaises(ValueError):
-            _decode_tiles(decode, raw[:, :3].contiguous().flatten(1), "fq5", 32, 32)
+
+def test_bundled_decoder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    bundled = Path(fitq_weights.__file__).resolve().parent
+    assert (bundled / "fitq2_decode.cuh").is_file()
+    assert _decoder_headers() == _decoder_headers(Path("build/drama_bridge")) == bundled
+    with patch.object(packed_cuda, "_library") as build:
+        packed_cuda.compile_product(arch=(8, 9))
+        build.assert_called_once_with((8, 9), bundled)
+
+
+def test_cuda_decoder_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    headers = tmp_path / "custom"
+    headers.mkdir()
+    (headers / "fitq2_decode.cuh").write_text("// custom")
+    source = Path(packed_cuda.__file__).with_name("fitq_matmul.cu")
+
+    def check_nvcc(cmd, *, check):
+        assert Path(cmd[cmd.index("-I") + 1]) == headers
+        staged = Path(cmd[cmd.index("-o") - 1])
+        assert staged.read_bytes() == source.read_bytes()
+        assert not (staged.parent / "fitq2_decode.cuh").exists()
+        Path(cmd[cmd.index("-o") + 1]).touch()
+
+    with (
+        patch.object(packed_cuda.subprocess, "run", side_effect=check_nvcc) as nvcc,
+        patch.object(packed_cuda, "_load_library"),
+    ):
+        packed_cuda.compile_product(headers, (8, 9))
+        nvcc.assert_called_once()
+
+
+@pytest.fixture(scope="module")
+def decoder():
+    if not any(shutil.which(c) for c in ("g++", "cl", "clang++")):
+        pytest.skip("FITQ CPU tests require g++, cl or clang++")
+    return _compile_decoder()
+
+
+# SHA-256 of all 16 decoded 16x16 tiles per code, generated with the
+# applepines/say-a 4fe7f08 reference header, independently of the bundled one.
+# fmt: off
+_REFERENCE = [
+    ("fq0p5", 4, 1.5, "1e4eab589430ac064e41ee8db8f3288dade08ee854fb52aed7ed47fce1d3e7ff"),
+    ("fq0p75", 6, 1.0, "092cd0fe3a364ee03924b1d8b366291ffa8dd6fad1290459652da053f269d103"),
+    ("fq1", 8, 7.5, "ddff0a2a518a6322161af48d5b3e0daa5c06fa70c15280d62446445dbb71a007"),
+    ("fq1p25", 10, 15.0, "dff5e56c9782258fa4d5f7c0f32665e37907c373e55bfd5372a140ac77270699"),
+    ("fq1p5", 12, 15.0, "181df57e69e2fd5970b8247a684c256e61bc19ce36e38793636a509f904c4f04"),
+    ("fq1p75", 14, 15.0, "db9d752c3f4e4754cc3efe310dd159a849532b7ed6a797dee3b135d3fa1fa8e9"),
+    ("fq2", 16, 22.5, "b5eeaf4110d26f494c349a51373a9195a9654998e9728fdaed8f8350070d7657"),
+    ("fq2p5", 20, 22.5, "dd58bc7ebfc2d0515a052c54e870ac750d23aa955f1bcf63e7f1d6d366046c85"),
+    ("fq3", 24, 19.0, "46e45f5100a77d822041688923db9fd470560b3df6c85bbe3aacc3856e69eed1"),
+    ("fq3p5", 28, 21.0, "eb1082bec86fd23ea35ed9801b84eb18693d5d1a9354c1cfff8a6a3ded467e8d"),
+    ("fq4", 32, 28.5, "3226bf76a4664479a9a5f91e8ceabe47f34f9807e4105b9d1ae165b18a21e82a"),
+    ("fq4p5", 36, 28.5, "f7db72aedf8cabb3d521bb9bb545aac121a3be3e85782f4b45d9bfdb1e7786e5"),
+    ("fq5", 40, 114.5, "de366c4a083e6405e263bb181fd32f0088a0c67719f07dca6ec2297d7508b64f"),
+    ("fq5p5", 44, 97.5, "00bef4b9843aee1f958c14539978645d4ac545418408f0ee0b0a4aba979efd04"),
+    ("fq6", 48, 120.0, "3c61611839de420254b1fa4f62ca1ab6a89bf7f62452ea37d84913a4e479ca9b"),
+]
+# fmt: on
+
+
+@pytest.mark.parametrize("name,words,centre,digest", _REFERENCE)
+def test_decoder_bit_exact(decoder, name, words, centre, digest):
+    size = words * 4
+    data = bytes(size) + b"\xff" * size + hashlib.shake_256(b"FITQ2").digest(14 * size)
+    raw = torch.frombuffer(bytearray(data), dtype=torch.uint8).view(16, size)
+    q, actual_centre = _decode_tiles(decoder, raw, name, 16, 16)
+    assert actual_centre == centre
+    assert hashlib.sha256(bytes(q.flatten())).hexdigest() == digest
+
+
+def test_packed_decoder_layout_and_size_check(decoder):
+    # Four 16x16 FQ5 tiles in K-major order. For zero coarse codes, the
+    # lowest three bits of the first fine byte encode q[0,0] in units of 7.
+    raw = torch.zeros(2, 4, 40 * 4, dtype=torch.uint8)
+    raw[:, :, 64] = torch.tensor([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=torch.uint8)
+    q, centre = _decode_tiles(decoder, raw.flatten(1), "fq5", 32, 32)
+    assert centre == 114.5
+    assert q[:, ::16, ::16].tolist() == [
+        [[0, 14], [7, 21]],
+        [[28, 42], [35, 49]],
+    ]
+    with pytest.raises(ValueError):
+        _decode_tiles(decoder, raw[:, :3].contiguous().flatten(1), "fq5", 32, 32)
